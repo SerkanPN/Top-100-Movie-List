@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { ImagePlus, Pipette, Scissors } from 'lucide-react';
 import { getFontOption } from '../data/fonts';
+import { getPresetPosterForMovie } from '../data/imdbPresetPosters';
 import { resolveAdaptiveGrid, resolvePageSpec } from '../data/templates';
 import {
   CustomHeaderSettings,
@@ -38,6 +39,7 @@ interface PosterCanvasProps {
   onCancelEyedropper?: () => void;
   onChangeHeader?: (patch: Partial<CustomHeaderSettings>) => void;
   onFocusTitleEditor?: () => void;
+  onFocusBrandEditor?: () => void;
   onSelectSlot: (movie: MovieItem) => void;
   onRateSlot: (movieId: string, rating: number) => void;
   onRatePass: (passId: string, rating: number) => void;
@@ -209,6 +211,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
   onCancelEyedropper,
   onChangeHeader,
   onFocusTitleEditor,
+  onFocusBrandEditor,
   onSelectSlot,
   onRateSlot,
   onRatePass,
@@ -254,7 +257,10 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
   const renderPosterBox = (movie: MovieItem, compactText = false) => {
     const custom = customizations[movie.id];
     const isSelected = selectedSlotId === movie.id;
-    const imageUrl = custom?.imageDataUrl || '';
+    const resolvedTitle = custom?.title || movie.title;
+    const resolvedYear = custom?.year || movie.year;
+    const presetHit = getPresetPosterForMovie(resolvedTitle, resolvedYear);
+    const imageUrl = custom?.imageDataUrl || presetHit?.posterUrl || '';
     const hasImage = slotMode === 'custom-art' && Boolean(imageUrl);
     const cachedEdge = imageUrl ? edgeColorCache.get(imageUrl) || edgeColors[imageUrl] : undefined;
 
@@ -281,8 +287,10 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
         {hasImage ? (
           <img
             src={imageUrl}
-            alt={custom?.title || movie.title}
-            loading="lazy"
+            alt={resolvedTitle}
+            crossOrigin={imageUrl.startsWith('http') ? 'anonymous' : undefined}
+            referrerPolicy="no-referrer"
+            loading="eager"
             onLoad={(e) => {
               const sampled = samplePosterBorderHex(e.currentTarget);
               if (sampled && !edgeColors[imageUrl]) {
@@ -410,7 +418,11 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
     const brandColor = headerSettings.brandFooterColor.trim() || theme.textMuted;
     return (
       <div
-        className={`w-full shrink-0 pt-0.5 leading-none select-none ${extraClass}`}
+        onClick={() => {
+          if (!activeEyedropperKey) onFocusBrandEditor?.();
+        }}
+        title="Click to edit bottom brand text & style"
+        className={`w-full shrink-0 pt-0.5 leading-none select-none cursor-pointer hover:opacity-80 transition-opacity ${extraClass}`}
         style={{
           textAlign: headerSettings.brandFooterAlign || 'center',
           transform: `translate(${offsetXPct}%, ${offsetYPx}px)`,

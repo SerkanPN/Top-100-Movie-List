@@ -14,9 +14,14 @@ import {
   FileArchive,
   FileImage,
   Film,
+  Layers,
+  Palette,
   RefreshCw,
   RotateCcw,
   Ruler,
+  Sliders,
+  Tag,
+  Type,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -27,6 +32,7 @@ import { MockupStudioView } from './components/MockupStudioView';
 import { PosterCanvas } from './components/PosterCanvas';
 import { SlotEditorDrawer } from './components/SlotEditorDrawer';
 import { ThemeAndTypographyPanel } from './components/ThemeAndTypographyPanel';
+import { getPresetPosterForMovie } from './data/imdbPresetPosters';
 import { DEFAULT_MOCKUP_ADJUSTMENT, MOCKUP_SCENES } from './data/mockups';
 import { DEFAULT_MOVIES_BY_TEMPLATE, DEFAULT_MOVIE_NIGHT_PASSES } from './data/movies';
 import {
@@ -65,6 +71,8 @@ import {
 } from './utils/pdfExporter';
 
 type AppTab = 'studio' | 'mockups' | 'catalog' | 'seo' | 'research';
+type LeftStudioTab = 'templates' | 'format';
+type RightInspectorTab = 'movies' | 'theme' | 'title' | 'brand';
 
 const STORAGE_KEYS = {
   customizations: 'framestar_customizations_v2',
@@ -154,6 +162,8 @@ function loadJson<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('studio');
+  const [leftTab, setLeftTab] = useState<LeftStudioTab>('templates');
+  const [inspectorTab, setInspectorTab] = useState<RightInspectorTab>('theme');
   const [selectedTemplateId, setSelectedTemplateId] = useState<TemplateId>('dark-100');
   const [ratioKey, setRatioKey] = useState<PrintRatioKey>('A1');
   const [orientationMode, setOrientationMode] = useState<OrientationMode>('portrait');
@@ -328,9 +338,12 @@ export default function App() {
             if (!forceOverwrite && existing?.imageDataUrl) {
               return;
             }
-            const resolvedUrl = imdb.proxiedPosterUrl.startsWith('/')
-              ? `${apiBase}${imdb.proxiedPosterUrl}`
-              : imdb.proxiedPosterUrl;
+            const resolvedUrl =
+              typeof window !== 'undefined' && window.location.protocol === 'file:'
+                ? imdb.posterUrl
+                : imdb.proxiedPosterUrl.startsWith('/')
+                ? `${apiBase}${imdb.proxiedPosterUrl}`
+                : imdb.proxiedPosterUrl;
             placedCount += 1;
             next[slotId] = {
               ...(existing || { rating: 0 }),
@@ -356,7 +369,7 @@ export default function App() {
     []
   );
 
-  // Auto-fetch IMDb list & posters into boxes when entering a template with empty slots
+  // Auto-fetch IMDb list & posters into boxes only for slots without a preset or custom poster
   useEffect(() => {
     if (
       (typeof window !== 'undefined' && window.location.protocol === 'file:') ||
@@ -370,7 +383,11 @@ export default function App() {
     const syncKey = `${activeTemplate.id}:${activeMovies.length}`;
     if (autoSyncedTemplatesRef.current.has(syncKey)) return;
 
-    const missingPosters = activeMovies.filter((m) => !customizations[m.id]?.imageDataUrl);
+    const missingPosters = activeMovies.filter(
+      (m) =>
+        !customizations[m.id]?.imageDataUrl &&
+        !getPresetPosterForMovie(customizations[m.id]?.title || m.title, customizations[m.id]?.year || m.year)
+    );
     if (missingPosters.length === 0) {
       autoSyncedTemplatesRef.current.add(syncKey);
       return;
@@ -488,6 +505,9 @@ export default function App() {
       supportsCountOptions && watchlistCountOption !== 'auto'
         ? watchlistCountOption
         : activeTemplate.slotCount;
+    const isFileProtocol =
+      typeof window !== 'undefined' && window.location.protocol === 'file:';
+
     if (presetId === 'auto') {
       const baseList = buildTargetedMovieList(
         DEFAULT_MOVIES_BY_TEMPLATE[activeTemplate.id],
@@ -499,7 +519,11 @@ export default function App() {
         delete next[activeTemplate.id];
         return next;
       });
-      await syncTemplateFromImdb(baseList, true);
+      if (!isFileProtocol) {
+        await syncTemplateFromImdb(baseList, true);
+      } else {
+        notifyExport(`Loaded ${activeTemplate.name} preset (${baseList.length} films)`);
+      }
       return;
     }
 
@@ -512,7 +536,21 @@ export default function App() {
       `${activeTemplate.id}-imdb`
     );
     setCustomTemplateLists((prev) => ({ ...prev, [activeTemplate.id]: sliced }));
-    await syncTemplateFromImdb(sliced, true);
+    // Clear any stale IMDb artwork from prior presets on matching synthetic IDs
+    setCustomizations((prev) => {
+      const next = { ...prev };
+      sliced.forEach((slot) => {
+        if (next[slot.id]?.posterSource === 'imdb') {
+          delete next[slot.id];
+        }
+      });
+      return next;
+    });
+    if (!isFileProtocol) {
+      await syncTemplateFromImdb(sliced, true);
+    } else {
+      notifyExport(`Loaded IMDb curated list (${sliced.length} films)`);
+    }
   };
 
   const handleImportCustomImdbTokens = async (e: React.FormEvent) => {
@@ -525,6 +563,8 @@ export default function App() {
 
     setIsSyncingImdb(true);
     try {
+      const isFileProtocol =
+        typeof window !== 'undefined' && window.location.protocol === 'file:';
       const apiBase = getApiBase();
       const res = await fetch(`${apiBase}/api/imdb/sync-list`, {
         method: 'POST',
@@ -545,7 +585,9 @@ export default function App() {
         targets.forEach((slot, idx) => {
           const hit = fetched[idx];
           if (!hit) return;
-          const resolvedUrl = hit.proxiedPosterUrl.startsWith('/')
+          const resolvedUrl = isFileProtocol
+            ? hit.posterUrl
+            : hit.proxiedPosterUrl.startsWith('/')
             ? `${apiBase}${hit.proxiedPosterUrl}`
             : hit.proxiedPosterUrl;
           next[slot.id] = {
@@ -709,7 +751,12 @@ export default function App() {
       ? passes.filter((p) => p.rating > 0).length
       : activeMovies.filter((m) => (customizations[m.id]?.rating || 0) > 0).length;
 
-  const syncedPosterCount = activeMovies.filter((m) => Boolean(customizations[m.id]?.imageDataUrl)).length;
+  const syncedPosterCount = activeMovies.filter((m) =>
+    Boolean(
+      customizations[m.id]?.imageDataUrl ||
+        getPresetPosterForMovie(customizations[m.id]?.title || m.title, customizations[m.id]?.year || m.year)
+    )
+  ).length;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F4EF] text-[#141416]">
@@ -804,290 +851,495 @@ export default function App() {
       {/* Main Content Area */}
       <main className="flex-1">
         {activeTab === 'studio' && (
-          <div className="max-w-[1440px] mx-auto px-6 py-6 grid grid-cols-1 lg:grid-cols-[276px_minmax(0,1fr)_286px] gap-6 items-start">
-            {/* Left Sidebar: 12 Templates, Format & Orientation, IMDb Sync */}
-            <aside className="bg-white border border-[#E2DDD3] rounded-xl p-4 space-y-5 lg:sticky lg:top-22">
-              <div className="space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[#57534E]">
-                  Templates (12 Products)
-                </h2>
-
-                {(['A', 'B', 'C'] as const).map((grp) => {
-                  const groupTitle =
-                    grp === 'A'
-                      ? 'Group A · 5-Star Watchlists'
-                      : grp === 'B'
-                      ? 'Group B · Custom Top 4 & 10'
-                      : 'Group C · Printable Companions';
-                  return (
-                    <div key={grp} className="space-y-1">
-                      <div className="text-[11px] font-medium text-[#8C6A1B] pt-1">{groupTitle}</div>
-                      <div className="space-y-1">
-                        {PRODUCT_TEMPLATES.filter((t) => t.group === grp).map((tpl) => {
-                          const active = tpl.id === activeTemplate.id;
-                          return (
-                            <button
-                              key={tpl.id}
-                              type="button"
-                              onClick={() => handleSelectTemplate(tpl.id)}
-                              className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                                active
-                                  ? 'bg-[#141416] text-white font-medium'
-                                  : 'text-[#2E2D2A] hover:bg-[#FAF8F4]'
-                              }`}
-                            >
-                              <span className="truncate">
-                                <span className="font-mono-tabular opacity-70 mr-1.5">
-                                  #{String(tpl.number).padStart(2, '0')}
-                                </span>
-                                {tpl.shortName}
-                              </span>
-                              <span className="font-mono-tabular text-[11px] opacity-75 shrink-0">
-                                {tpl.price}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
+          <div className="max-w-[1440px] mx-auto px-5 py-5 grid grid-cols-1 lg:grid-cols-[266px_minmax(0,1fr)_316px] gap-5 items-start">
+            {/* LEFT PANEL: Clean 2-Tab Switcher (Templates vs Size & Format) */}
+            <aside className="bg-white border border-[#E2DDD3] rounded-xl overflow-hidden lg:sticky lg:top-20">
+              <div className="p-2 border-b border-[#EEEAE1] bg-[#FAF8F4]">
+                <div className="grid grid-cols-2 gap-1 p-1 bg-[#EAE5DB] rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setLeftTab('templates')}
+                    className={`py-1.5 px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      leftTab === 'templates'
+                        ? 'bg-white text-[#141416] shadow-xs'
+                        : 'text-[#57534E] hover:text-[#141416]'
+                    }`}
+                  >
+                    <Layers size={13} />
+                    Templates
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeftTab('format')}
+                    className={`py-1.5 px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      leftTab === 'format'
+                        ? 'bg-white text-[#141416] shadow-xs'
+                        : 'text-[#57534E] hover:text-[#141416]'
+                    }`}
+                  >
+                    <Sliders size={13} />
+                    Size &amp; Art
+                  </button>
+                </div>
               </div>
 
-              {/* Top 10 / Top 20 / Top 50 / Top 100 Movie Count & Dedicated Layout */}
-              {supportsCountOptions && (
-                <div className="pt-4 border-t border-[#EEEAE1] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#141416]">
-                      Movie List Size &amp; Layout
+              {leftTab === 'templates' ? (
+                <div className="p-3.5 space-y-3.5">
+                  {(['A', 'B', 'C'] as const).map((grp) => {
+                    const groupTitle =
+                      grp === 'A'
+                        ? '5-Star Watchlists'
+                        : grp === 'B'
+                        ? 'Custom Top 4 & 10'
+                        : 'Printable Sheets';
+                    return (
+                      <div key={grp} className="space-y-1">
+                        <div className="text-[11px] font-semibold text-[#8C6A1B] px-1">
+                          {groupTitle}
+                        </div>
+                        <div className="space-y-0.5">
+                          {PRODUCT_TEMPLATES.filter((t) => t.group === grp).map((tpl) => {
+                            const active = tpl.id === activeTemplate.id;
+                            return (
+                              <button
+                                key={tpl.id}
+                                type="button"
+                                onClick={() => handleSelectTemplate(tpl.id)}
+                                className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                                  active
+                                    ? 'bg-[#141416] text-white font-medium'
+                                    : 'text-[#2E2D2A] hover:bg-[#FAF8F4]'
+                                }`}
+                              >
+                                <span className="truncate">
+                                  <span className="font-mono-tabular opacity-65 mr-1.5">
+                                    #{String(tpl.number).padStart(2, '0')}
+                                  </span>
+                                  {tpl.shortName}
+                                </span>
+                                <span className="font-mono-tabular text-[10px] opacity-65 shrink-0">
+                                  {tpl.slotCount}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div className="pt-3 border-t border-[#EEEAE1] flex items-center justify-between gap-2 text-[11px] text-[#57534E]">
+                    <span className="font-mono-tabular truncate">
+                      {ratioKey} · {orientationMode}
                     </span>
-                    <span className="font-mono-tabular text-[11px] text-[#8C6A1B] font-semibold">
-                      {effectiveSlotCount} Films
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLeftTab('format')}
+                      className="text-[#8C6A1B] font-semibold hover:underline cursor-pointer shrink-0"
+                    >
+                      Change Size
+                    </button>
                   </div>
-                  <div className="grid grid-cols-3 gap-1 p-1 bg-[#EAE5DB] rounded-lg">
-                    {(
-                      [
-                        { id: 'auto', label: 'Auto' },
-                        { id: 10, label: 'Top 10' },
-                        { id: 20, label: 'Top 20' },
-                        { id: 50, label: 'Top 50' },
-                        { id: 100, label: 'Top 100' },
-                      ] as const
-                    ).map((opt) => (
+                </div>
+              ) : (
+                <div className="p-4 space-y-4 text-xs">
+                  {supportsCountOptions && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#141416]">Movie List Count</span>
+                        <span className="font-mono-tabular text-[11px] text-[#8C6A1B] font-semibold">
+                          {effectiveSlotCount} Films
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 p-1 bg-[#EAE5DB] rounded-lg">
+                        {(
+                          [
+                            { id: 'auto', label: 'Auto' },
+                            { id: 10, label: 'Top 10' },
+                            { id: 20, label: 'Top 20' },
+                            { id: 50, label: 'Top 50' },
+                            { id: 100, label: 'Top 100' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={String(opt.id)}
+                            type="button"
+                            onClick={() => handleChangeWatchlistCount(opt.id)}
+                            className={`py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                              watchlistCountOption === opt.id
+                                ? 'bg-white text-[#141416] shadow-xs'
+                                : 'text-[#57534E] hover:text-[#141416]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <span className="font-semibold text-[#141416] block">Orientation</span>
+                    <div className="grid grid-cols-3 gap-1 p-1 bg-[#EAE5DB] rounded-lg">
+                      {(
+                        [
+                          { id: 'portrait', label: 'Portrait' },
+                          { id: 'landscape', label: 'Landscape' },
+                          { id: 'square', label: 'Square' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleOrientationChange(opt.id)}
+                          className={`py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                            orientationMode === opt.id
+                              ? 'bg-white text-[#141416] shadow-xs'
+                              : 'text-[#57534E]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-[#141416]">
+                      Print Size (A1 &amp; 40&quot; Formats)
+                    </span>
+                    <select
+                      value={ratioKey}
+                      onChange={(e) => handleRatioChange(e.target.value as PrintRatioKey)}
+                      className="w-full px-2.5 py-2 border border-[#DDD7CC] rounded-md bg-[#FAF8F4] text-[#141416] font-mono-tabular text-xs"
+                    >
+                      {PRINT_RATIOS.map((r) => (
+                        <option key={r.key} value={r.key}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-[#141416]">Frame Preview</span>
+                    <select
+                      value={frameMode}
+                      onChange={(e) => setFrameMode(e.target.value as FrameMockupMode)}
+                      className="w-full px-2.5 py-2 border border-[#DDD7CC] rounded-md bg-[#FAF8F4] text-[#141416] text-xs"
+                    >
+                      <option value="flat">Flat Print Sheet</option>
+                      <option value="matte-black">Matte Black Frame</option>
+                      <option value="natural-oak">Natural Oak Frame</option>
+                      <option value="gallery-white">Gallery White Frame</option>
+                    </select>
+                  </label>
+
+                  <div className="space-y-1.5 pt-1 border-t border-[#EEEAE1]">
+                    <span className="font-semibold text-[#141416] block">3:4 Slot Artwork</span>
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-[#EAE5DB] rounded-lg">
                       <button
-                        key={String(opt.id)}
                         type="button"
-                        onClick={() => handleChangeWatchlistCount(opt.id)}
-                        className={`py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                          watchlistCountOption === opt.id
+                        onClick={() => setSlotMode('custom-art')}
+                        className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                          slotMode === 'custom-art'
+                            ? 'bg-white text-[#141416] shadow-xs'
+                            : 'text-[#57534E]'
+                        }`}
+                      >
+                        IMDb Posters
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSlotMode('blank')}
+                        className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                          slotMode === 'blank'
+                            ? 'bg-white text-[#141416] shadow-xs'
+                            : 'text-[#57534E]'
+                        }`}
+                      >
+                        Blank 3:4
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </aside>
+
+            {/* CENTER INTERACTIVE CANVAS */}
+            <section className="min-w-0 space-y-3.5">
+              {/* Unified Action & Alignment Header */}
+              <div className="bg-white border border-[#E2DDD3] rounded-xl overflow-hidden">
+                <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h1 className="font-display text-base sm:text-lg font-semibold text-[#141416] truncate">
+                      {activeTemplate.name}
+                    </h1>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#636059]">
+                      <span className="font-mono-tabular">{pageSpec.displayLabel}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular font-medium text-[#141416]">
+                        {effectiveSlotCount} Films
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">Rated {ratedCount}/{effectiveSlotCount}</span>
+                      {activeTemplate.id !== 'review-log-a4' &&
+                        activeTemplate.id !== 'movie-night-tickets-a4' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono-tabular text-[#8C6A1B]">
+                              Posters {syncedPosterCount}/{activeMovies.length}
+                            </span>
+                          </>
+                        )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeTemplate.id !== 'review-log-a4' &&
+                      activeTemplate.id !== 'movie-night-tickets-a4' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSlotMode('custom-art');
+                            syncTemplateFromImdb(activeMovies, true);
+                          }}
+                          disabled={isSyncingImdb}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[#D4AF37] bg-[#FAF6EA] rounded-md text-[#141416] hover:bg-[#F3EBD2] cursor-pointer whitespace-nowrap disabled:opacity-60"
+                          title="Refresh all posters live from IMDb"
+                        >
+                          <RefreshCw size={12} className={isSyncingImdb ? 'animate-spin' : ''} />
+                          {isSyncingImdb ? 'Syncing...' : 'Sync IMDb'}
+                        </button>
+                      )}
+
+                    <div className="inline-flex items-center border border-[#DDD7CC] rounded-md bg-[#FAF8F4]">
+                      <button
+                        type="button"
+                        onClick={() => setZoomPercent((z) => Math.max(65, z - 15))}
+                        className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                        aria-label="Zoom out"
+                      >
+                        <ZoomOut size={13} />
+                      </button>
+                      <span className="px-1.5 font-mono-tabular text-[11px] text-[#141416]">
+                        {zoomPercent}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setZoomPercent((z) => Math.min(145, z + 15))}
+                        className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                        aria-label="Zoom in"
+                      >
+                        <ZoomIn size={13} />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleResetCurrentRatings}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDD7CC] rounded-md text-[#57534E] hover:text-[#141416] hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
+                      title="Clear star ratings"
+                    >
+                      <RotateCcw size={12} />
+                      Reset
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadJpgPreview}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDD7CC] rounded-md text-[#141416] hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
+                      title="Download 72 DPI JPEG shop preview"
+                    >
+                      <FileImage size={12} />
+                      JPG 72
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadPng}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#DDD7CC] rounded-md text-[#141416] hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
+                      title="Download print-ready 300 DPI PNG"
+                    >
+                      <FileImage size={12} />
+                      PNG 300
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPdf(activeTemplate)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#141416] text-white rounded-md hover:bg-[#2B2B30] cursor-pointer whitespace-nowrap"
+                      title="Download print-ready 300 DPI vector PDF"
+                    >
+                      <Download size={12} />
+                      PDF 300
+                    </button>
+                  </div>
+                </div>
+
+                {/* Slim Alignment Tool Strip */}
+                <div className="px-4 py-2 border-t border-[#EEEAE1] bg-[#FAF8F4] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[#57534E]">Alignment Tool</span>
+                    <div className="inline-flex items-center p-0.5 bg-[#EAE5DB] rounded-md">
+                      {(
+                        [
+                          { id: 'left', icon: AlignLeft, label: 'Left Align Title' },
+                          { id: 'center', icon: AlignCenter, label: 'Center Align Title' },
+                          { id: 'right', icon: AlignRight, label: 'Right Align Title' },
+                        ] as const
+                      ).map(({ id, icon: Icon, label }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-label={label}
+                          title={label}
+                          onClick={() =>
+                            setHeaderSettings((prev) => ({ ...prev, titleAlign: id }))
+                          }
+                          className={`p-1 rounded cursor-pointer transition-colors ${
+                            headerSettings.titleAlign === id
+                              ? 'bg-white text-[#141416] shadow-xs'
+                              : 'text-[#57534E] hover:text-[#141416]'
+                          }`}
+                        >
+                          <Icon size={12} />
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="inline-flex items-center p-0.5 bg-[#EAE5DB] rounded-md">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHeaderSettings((prev) => ({
+                            ...prev,
+                            titlePlacement: 'top',
+                            titleOffsetY: 0,
+                          }))
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                          headerSettings.titlePlacement === 'top'
                             ? 'bg-white text-[#141416] shadow-xs'
                             : 'text-[#57534E] hover:text-[#141416]'
                         }`}
                       >
-                        {opt.label}
+                        <ArrowUpToLine size={11} />
+                        Top
                       </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Orientation Switch: Portrait / Landscape / Square */}
-              <div className="pt-4 border-t border-[#EEEAE1] space-y-2">
-                <span className="text-xs font-semibold text-[#141416] block">
-                  Orientation (Dikey / Yatay / Kare)
-                </span>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-[#EAE5DB] rounded-lg">
-                  {(
-                    [
-                      { id: 'portrait', label: 'Portrait' },
-                      { id: 'landscape', label: 'Landscape' },
-                      { id: 'square', label: 'Square' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => handleOrientationChange(opt.id)}
-                      className={`py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                        orientationMode === opt.id
-                          ? 'bg-white text-[#141416] shadow-xs'
-                          : 'text-[#57534E]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Ratio & Frame Selectors */}
-              <div className="pt-3 border-t border-[#EEEAE1] space-y-3 text-xs">
-                <label className="block">
-                  <span className="font-semibold text-[#141416]">
-                    Print Size (A1 & 40&quot; Shortest Edge)
-                  </span>
-                  <select
-                    value={ratioKey}
-                    onChange={(e) => handleRatioChange(e.target.value as PrintRatioKey)}
-                    className="mt-1.5 w-full px-2.5 py-2 border border-[#DDD7CC] rounded-md bg-[#FAF8F4] text-[#141416] font-mono-tabular text-xs"
-                  >
-                    {PRINT_RATIOS.map((r) => (
-                      <option key={r.key} value={r.key}>
-                        {r.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="font-semibold text-[#141416]">Frame Preview</span>
-                  <select
-                    value={frameMode}
-                    onChange={(e) => setFrameMode(e.target.value as FrameMockupMode)}
-                    className="mt-1.5 w-full px-2.5 py-2 border border-[#DDD7CC] rounded-md bg-[#FAF8F4] text-[#141416] text-xs"
-                  >
-                    <option value="flat">Flat Print Sheet</option>
-                    <option value="matte-black">Matte Black Frame</option>
-                    <option value="natural-oak">Natural Oak Frame</option>
-                    <option value="gallery-white">Gallery White Frame</option>
-                  </select>
-                </label>
-              </div>
-
-              {/* Slot Mode Switch */}
-              <div className="pt-3 border-t border-[#EEEAE1] space-y-2">
-                <span className="text-xs font-semibold text-[#141416] block">3:4 Slot Display</span>
-                <div className="grid grid-cols-2 gap-1 p-1 bg-[#EAE5DB] rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => setSlotMode('custom-art')}
-                    className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                      slotMode === 'custom-art' ? 'bg-white text-[#141416] shadow-xs' : 'text-[#57534E]'
-                    }`}
-                  >
-                    IMDb Posters
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSlotMode('blank')}
-                    className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                      slotMode === 'blank' ? 'bg-white text-[#141416] shadow-xs' : 'text-[#57534E]'
-                    }`}
-                  >
-                    Blank 3:4
-                  </button>
-                </div>
-              </div>
-            </aside>
-
-            {/* Center Interactive Canvas Column */}
-            <section className="min-w-0 space-y-4">
-              {/* Workspace Toolbar */}
-              <div className="bg-white border border-[#E2DDD3] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#636059]">
-                    <span className="font-mono-tabular">#{String(activeTemplate.number).padStart(2, '0')}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono-tabular">{pageSpec.displayLabel}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono-tabular font-semibold text-[#141416]">
-                      Films: {effectiveSlotCount} · Rated: {ratedCount}/{effectiveSlotCount}
-                    </span>
-                    {activeTemplate.id !== 'review-log-a4' &&
-                      activeTemplate.id !== 'movie-night-tickets-a4' && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono-tabular text-[#8C6A1B]">
-                            IMDb Posters: {syncedPosterCount}/{activeMovies.length}
-                          </span>
-                        </>
-                      )}
-                  </div>
-                  <h1 className="font-display text-lg font-semibold text-[#141416] truncate">
-                    {activeTemplate.name}
-                  </h1>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Sync IMDb Posters Button */}
-                  {activeTemplate.id !== 'review-log-a4' &&
-                    activeTemplate.id !== 'movie-night-tickets-a4' && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setSlotMode('custom-art');
-                          syncTemplateFromImdb(activeMovies, true);
-                        }}
-                        disabled={isSyncingImdb}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#D4AF37] bg-[#FAF6EA] rounded-md text-[#141416] hover:bg-[#F3EBD2] cursor-pointer whitespace-nowrap disabled:opacity-60"
+                        onClick={() =>
+                          setHeaderSettings((prev) => ({
+                            ...prev,
+                            titlePlacement: 'bottom',
+                            titleOffsetY: 0,
+                          }))
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                          headerSettings.titlePlacement === 'bottom'
+                            ? 'bg-white text-[#141416] shadow-xs'
+                            : 'text-[#57534E] hover:text-[#141416]'
+                        }`}
                       >
-                        <RefreshCw size={13} className={isSyncingImdb ? 'animate-spin' : ''} />
-                        {isSyncingImdb ? 'Fetching IMDb...' : 'Sync IMDb Posters'}
+                        <ArrowDownToLine size={11} />
+                        Bottom
                       </button>
-                    )}
+                    </div>
 
-                  {/* Zoom Controls */}
-                  <div className="inline-flex items-center border border-[#DDD7CC] rounded-md bg-[#FAF8F4]">
-                    <button
-                      type="button"
-                      onClick={() => setZoomPercent((z) => Math.max(65, z - 15))}
-                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
-                      aria-label="Zoom out"
-                    >
-                      <ZoomOut size={14} />
-                    </button>
-                    <span className="px-2 font-mono-tabular text-xs text-[#141416]">
-                      {zoomPercent}%
+                    <div className="inline-flex items-center border border-[#DDD7CC] rounded-md bg-white">
+                      <button
+                        type="button"
+                        aria-label="Nudge title left"
+                        title="Nudge title left"
+                        onClick={() =>
+                          setHeaderSettings((prev) => ({
+                            ...prev,
+                            titleOffsetX: Math.max(-40, prev.titleOffsetX - 2),
+                          }))
+                        }
+                        className="p-1 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                      >
+                        <ArrowLeft size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Nudge title up"
+                        title="Nudge title up"
+                        onClick={() =>
+                          setHeaderSettings((prev) => ({
+                            ...prev,
+                            titleOffsetY: Math.max(-25, prev.titleOffsetY - 1),
+                          }))
+                        }
+                        className="p-1 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                      >
+                        <ArrowUp size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Nudge title down"
+                        title="Nudge title down"
+                        onClick={() =>
+                          setHeaderSettings((prev) => ({
+                            ...prev,
+                            titleOffsetY: Math.min(25, prev.titleOffsetY + 1),
+                          }))
+                        }
+                        className="p-1 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                      >
+                        <ArrowDown size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Nudge title right"
+                        title="Nudge title right"
+                        onClick={() =>
+                          setHeaderSettings((prev) => ({
+                            ...prev,
+                            titleOffsetX: Math.min(40, prev.titleOffsetX + 2),
+                          }))
+                        }
+                        className="p-1 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                      >
+                        <ArrowRight size={11} />
+                      </button>
+                    </div>
+
+                    <span className="font-mono-tabular text-[11px] text-[#636059]">
+                      X:{headerSettings.titleOffsetX}% Y:{headerSettings.titleOffsetY}mm
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setZoomPercent((z) => Math.min(145, z + 15))}
-                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
-                      aria-label="Zoom in"
-                    >
-                      <ZoomIn size={14} />
-                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleResetCurrentRatings}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#DDD7CC] rounded-md text-[#57534E] hover:text-[#141416] hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
-                  >
-                    <RotateCcw size={13} />
-                    Reset
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleDownloadJpgPreview}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[#DDD7CC] rounded-md text-[#141416] hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
-                    title="Download 72 DPI JPEG web/shop preview at true aspect scale"
-                  >
-                    <FileImage size={13} />
-                    JPG 72 DPI
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleDownloadPng}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[#DDD7CC] rounded-md text-[#141416] hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
-                    title="Download print-ready 300 DPI PNG at physical dimensions"
-                  >
-                    <FileImage size={13} />
-                    PNG 300 DPI
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadPdf(activeTemplate)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-[#141416] text-white rounded-md hover:bg-[#2B2B30] cursor-pointer whitespace-nowrap"
-                    title="Download print-ready 300 DPI vector PDF"
-                  >
-                    <Download size={13} />
-                    PDF 300 DPI
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setHeaderSettings((prev) => ({
+                          ...prev,
+                          titleAlign: 'center',
+                          titleOffsetX: 0,
+                          titleOffsetY: 0,
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#DDD7CC] bg-white text-[#141416] hover:bg-[#EFE9DB] text-[11px] font-medium cursor-pointer"
+                    >
+                      <Crosshair size={11} />
+                      Snap Center
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAlignmentGuides((g) => !g)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                        showAlignmentGuides
+                          ? 'bg-[#141416] text-white border-[#141416]'
+                          : 'bg-white text-[#57534E] border-[#DDD7CC] hover:text-[#141416]'
+                      }`}
+                    >
+                      <Ruler size={11} />
+                      Guides
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1108,171 +1360,6 @@ export default function App() {
                   </div>
                 </div>
               )}
-
-              {/* Title Alignment & Positioning Tool Bar */}
-              <div className="bg-white border border-[#E2DDD3] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-[#141416] mr-1">Alignment Tool:</span>
-                  <div className="inline-flex items-center p-0.5 bg-[#EAE5DB] rounded-md">
-                    {(
-                      [
-                        { id: 'left', icon: AlignLeft, label: 'Left Align Title' },
-                        { id: 'center', icon: AlignCenter, label: 'Center Align Title' },
-                        { id: 'right', icon: AlignRight, label: 'Right Align Title' },
-                      ] as const
-                    ).map(({ id, icon: Icon, label }) => (
-                      <button
-                        key={id}
-                        type="button"
-                        aria-label={label}
-                        title={label}
-                        onClick={() =>
-                          setHeaderSettings((prev) => ({ ...prev, titleAlign: id }))
-                        }
-                        className={`p-1.5 rounded cursor-pointer transition-colors ${
-                          headerSettings.titleAlign === id
-                            ? 'bg-white text-[#141416] shadow-xs'
-                            : 'text-[#57534E] hover:text-[#141416]'
-                        }`}
-                      >
-                        <Icon size={13} />
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="inline-flex items-center p-0.5 bg-[#EAE5DB] rounded-md">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setHeaderSettings((prev) => ({
-                          ...prev,
-                          titlePlacement: 'top',
-                          titleOffsetY: 0,
-                        }))
-                      }
-                      className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors ${
-                        headerSettings.titlePlacement === 'top'
-                          ? 'bg-white text-[#141416] shadow-xs'
-                          : 'text-[#57534E] hover:text-[#141416]'
-                      }`}
-                    >
-                      <ArrowUpToLine size={12} />
-                      Top
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setHeaderSettings((prev) => ({
-                          ...prev,
-                          titlePlacement: 'bottom',
-                          titleOffsetY: 0,
-                        }))
-                      }
-                      className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors ${
-                        headerSettings.titlePlacement === 'bottom'
-                          ? 'bg-white text-[#141416] shadow-xs'
-                          : 'text-[#57534E] hover:text-[#141416]'
-                      }`}
-                    >
-                      <ArrowDownToLine size={12} />
-                      Bottom
-                    </button>
-                  </div>
-
-                  <div className="inline-flex items-center border border-[#DDD7CC] rounded-md bg-[#FAF8F4]">
-                    <button
-                      type="button"
-                      aria-label="Nudge title left"
-                      title="Nudge title left"
-                      onClick={() =>
-                        setHeaderSettings((prev) => ({
-                          ...prev,
-                          titleOffsetX: Math.max(-40, prev.titleOffsetX - 2),
-                        }))
-                      }
-                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
-                    >
-                      <ArrowLeft size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Nudge title up"
-                      title="Nudge title up"
-                      onClick={() =>
-                        setHeaderSettings((prev) => ({
-                          ...prev,
-                          titleOffsetY: Math.max(-25, prev.titleOffsetY - 1),
-                        }))
-                      }
-                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
-                    >
-                      <ArrowUp size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Nudge title down"
-                      title="Nudge title down"
-                      onClick={() =>
-                        setHeaderSettings((prev) => ({
-                          ...prev,
-                          titleOffsetY: Math.min(25, prev.titleOffsetY + 1),
-                        }))
-                      }
-                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
-                    >
-                      <ArrowDown size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Nudge title right"
-                      title="Nudge title right"
-                      onClick={() =>
-                        setHeaderSettings((prev) => ({
-                          ...prev,
-                          titleOffsetX: Math.min(40, prev.titleOffsetX + 2),
-                        }))
-                      }
-                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
-                    >
-                      <ArrowRight size={12} />
-                    </button>
-                  </div>
-
-                  <span className="font-mono-tabular text-[11px] text-[#636059]">
-                    X: {headerSettings.titleOffsetX}% · Y: {headerSettings.titleOffsetY}mm
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setHeaderSettings((prev) => ({
-                        ...prev,
-                        titleAlign: 'center',
-                        titleOffsetX: 0,
-                        titleOffsetY: 0,
-                      }))
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DDD7CC] bg-[#FAF8F4] text-[#141416] hover:bg-[#EFE9DB] text-[11px] font-medium cursor-pointer"
-                  >
-                    <Crosshair size={12} />
-                    Snap Center
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowAlignmentGuides((g) => !g)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
-                      showAlignmentGuides
-                        ? 'bg-[#141416] text-white border-[#141416]'
-                        : 'bg-[#FAF8F4] text-[#57534E] border-[#DDD7CC] hover:text-[#141416]'
-                    }`}
-                  >
-                    <Ruler size={12} />
-                    Guides
-                  </button>
-                </div>
-              </div>
 
               {/* Canvas Viewport */}
               <div className="bg-[#EAE5DB] border border-[#DDD7CC] rounded-xl min-h-[680px]">
@@ -1298,139 +1385,237 @@ export default function App() {
                     setHeaderSettings((prev) => ({ ...prev, ...patch }))
                   }
                   onFocusTitleEditor={() => {
-                    titleInputRef.current?.focus();
-                    titleInputRef.current?.select();
+                    setInspectorTab('title');
+                    setTimeout(() => {
+                      titleInputRef.current?.focus();
+                      titleInputRef.current?.select();
+                    }, 30);
                   }}
+                  onFocusBrandEditor={() => setInspectorTab('brand')}
                   onSelectSlot={(m: MovieItem) => {
                     setSelectedPassId(null);
                     setSelectedSlotId(m.id);
+                    setInspectorTab('movies');
                   }}
                   onRateSlot={handleRateSlot}
                   onRatePass={handleRatePass}
                   onSelectPass={(p: MovieNightPass) => {
                     setSelectedSlotId(null);
                     setSelectedPassId(p.id);
+                    setInspectorTab('movies');
                   }}
                 />
               </div>
             </section>
 
-            {/* Right Inspector: Slot Customization, IMDb List Import, Header Personalization */}
-            <aside className="space-y-4 lg:sticky lg:top-22">
-              <SlotEditorDrawer
-                template={activeTemplate}
-                selectedMovie={selectedMovie}
-                selectedPass={selectedPass}
-                customization={selectedSlotId ? customizations[selectedSlotId] : undefined}
-                onUpdateSlot={handleUpdateSlot}
-                onUpdatePass={handleUpdatePass}
-                onClose={() => {
-                  setSelectedSlotId(null);
-                  setSelectedPassId(null);
-                }}
-              />
+            {/* RIGHT PANEL: Focused 4-Tab Studio Inspector (No Endless Scrolling) */}
+            <aside className="bg-white border border-[#E2DDD3] rounded-xl overflow-hidden lg:sticky lg:top-20">
+              <div className="p-2 border-b border-[#EEEAE1] bg-[#FAF8F4]">
+                <div className="grid grid-cols-4 gap-1 p-1 bg-[#EAE5DB] rounded-lg">
+                  {(
+                    [
+                      { id: 'movies', label: 'Movies', icon: Film },
+                      { id: 'theme', label: 'Theme', icon: Palette },
+                      { id: 'title', label: 'Title', icon: Type },
+                      { id: 'brand', label: 'Brand', icon: Tag },
+                    ] as const
+                  ).map(({ id, label, icon: Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setInspectorTab(id)}
+                      className={`py-1.5 px-1 rounded-md text-[11px] font-medium flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        inspectorTab === id
+                          ? 'bg-white text-[#141416] shadow-xs'
+                          : 'text-[#57534E] hover:text-[#141416]'
+                      }`}
+                    >
+                      <Icon size={13} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-              {/* IMDb List Fetcher & Custom Importer */}
-              {activeTemplate.id !== 'review-log-a4' &&
-                activeTemplate.id !== 'movie-night-tickets-a4' && (
-                  <div className="p-4 border border-[#E2DDD3] bg-white rounded-lg space-y-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-[#141416] flex items-center gap-1.5">
-                        <Film size={14} className="text-[#8C6A1B]" />
-                        IMDb List & Poster Sync
-                      </h3>
-                      <span className="font-mono-tabular text-[11px] text-[#636059]">
-                        {syncedPosterCount}/{activeMovies.length}
-                      </span>
-                    </div>
+              <div className="p-4 space-y-4">
+                {inspectorTab === 'movies' && (
+                  <div className="space-y-4 text-xs">
+                    <SlotEditorDrawer
+                      embedded
+                      template={activeTemplate}
+                      selectedMovie={selectedMovie}
+                      selectedPass={selectedPass}
+                      customization={selectedSlotId ? customizations[selectedSlotId] : undefined}
+                      onUpdateSlot={handleUpdateSlot}
+                      onUpdatePass={handleUpdatePass}
+                      onClose={() => {
+                        setSelectedSlotId(null);
+                        setSelectedPassId(null);
+                      }}
+                    />
 
-                    <label className="block">
-                      <span className="text-[#636059] font-medium">Load IMDb Curated List</span>
-                      <select
-                        value={imdbPresetSource}
-                        onChange={(e) => handleApplyImdbPreset(e.target.value)}
-                        className="mt-1 w-full px-2.5 py-1.5 border border-[#DDD7CC] rounded bg-[#FAF8F4] text-[#141416] text-xs"
-                      >
-                        <option value="auto">Template Default IMDb List</option>
-                        <option value="dark-100">IMDb Top 100 Classics</option>
-                        <option value="couples-50">IMDb Date-Night & Romance 50</option>
-                        <option value="horror-50">IMDb Top 50 Horror</option>
-                        <option value="scifi-50">IMDb Top 50 Sci-Fi</option>
-                        <option value="nostalgia-50">IMDb 90s & 2000s 50</option>
-                        <option value="top10-filmstrip">IMDb Top 10 Showcase</option>
-                      </select>
-                    </label>
+                    {activeTemplate.id !== 'review-log-a4' &&
+                      activeTemplate.id !== 'movie-night-tickets-a4' && (
+                        <div className="pt-3.5 border-t border-[#EEEAE1] space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-xs font-semibold text-[#141416]">
+                              IMDb List &amp; Poster Sync
+                            </h3>
+                            <span className="font-mono-tabular text-[11px] text-[#636059]">
+                              {syncedPosterCount}/{activeMovies.length}
+                            </span>
+                          </div>
 
-                    <form onSubmit={handleImportCustomImdbTokens} className="space-y-1.5 pt-1 border-t border-[#EEEAE1]">
-                      <span className="text-[#636059] font-medium block">
-                        Paste IMDb IDs, URLs, or Movie Titles
-                      </span>
-                      <textarea
-                        rows={3}
-                        value={imdbImportText}
-                        onChange={(e) => setImdbImportText(e.target.value)}
-                        placeholder={'tt0111161, tt0068646\nInception, Parasite'}
-                        className="w-full px-2.5 py-1.5 border border-[#DDD7CC] rounded bg-[#FAF8F4] text-[#141416] text-xs font-mono-tabular"
-                      />
-                      <button
-                        type="submit"
-                        disabled={isSyncingImdb || !imdbImportText.trim()}
-                        className="w-full py-1.5 px-3 bg-[#141416] text-white font-medium rounded hover:bg-[#2C2C30] transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        {isSyncingImdb ? 'Pulling from IMDb...' : 'Pull from IMDb & Place Posters'}
-                      </button>
-                    </form>
+                          <label className="block">
+                            <span className="text-[11px] text-[#636059] font-medium">
+                              Load IMDb Curated List
+                            </span>
+                            <select
+                              value={imdbPresetSource}
+                              onChange={(e) => handleApplyImdbPreset(e.target.value)}
+                              className="mt-1 w-full px-2.5 py-1.5 border border-[#DDD7CC] rounded-md bg-[#FAF8F4] text-[#141416] text-xs"
+                            >
+                              <option value="auto">Template Default IMDb List</option>
+                              <option value="dark-100">IMDb Top 100 Classics</option>
+                              <option value="couples-50">IMDb Date-Night &amp; Romance 50</option>
+                              <option value="horror-50">IMDb Top 50 Horror</option>
+                              <option value="scifi-50">IMDb Top 50 Sci-Fi</option>
+                              <option value="nostalgia-50">IMDb 90s &amp; 2000s 50</option>
+                              <option value="top10-filmstrip">IMDb Top 10 Showcase</option>
+                            </select>
+                          </label>
+
+                          <form
+                            onSubmit={handleImportCustomImdbTokens}
+                            className="space-y-1.5 pt-2 border-t border-[#EEEAE1]"
+                          >
+                            <span className="text-[11px] text-[#636059] font-medium block">
+                              Paste IMDb IDs, URLs, or Movie Titles
+                            </span>
+                            <textarea
+                              rows={3}
+                              value={imdbImportText}
+                              onChange={(e) => setImdbImportText(e.target.value)}
+                              placeholder={'tt0111161, tt0068646\nInception, Parasite'}
+                              className="w-full px-2.5 py-1.5 border border-[#DDD7CC] rounded-md bg-[#FAF8F4] text-[#141416] text-xs font-mono-tabular"
+                            />
+                            <button
+                              type="submit"
+                              disabled={isSyncingImdb || !imdbImportText.trim()}
+                              className="w-full py-1.5 px-3 bg-[#141416] text-white font-medium rounded-md hover:bg-[#2C2C30] transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isSyncingImdb ? 'Pulling from IMDb...' : 'Pull from IMDb & Place Posters'}
+                            </button>
+                          </form>
+                        </div>
+                      )}
                   </div>
                 )}
 
-              {/* Theme Presets, 50 Previewed Fonts, Title Studio, Background Palette & Eyedropper */}
-              <ThemeAndTypographyPanel
-                headerSettings={headerSettings}
-                defaultTemplateTitle={getDefaultTemplateTitle(activeTemplate, effectiveSlotCount)}
-                effectiveTheme={effectiveTheme}
-                activePresetId={activePresetId}
-                activeEyedropperKey={activeEyedropperKey}
-                titleInputRef={titleInputRef}
-                onChangeHeader={(patch) =>
-                  setHeaderSettings((prev) => ({ ...prev, ...patch }))
-                }
-                onSelectThemePreset={handleSelectThemePreset}
-                onChangeColor={handleChangeColor}
-                onToggleEyedropper={handleToggleEyedropper}
-                onResetThemeColors={handleResetThemeColors}
-              />
+                {inspectorTab === 'theme' && (
+                  <ThemeAndTypographyPanel
+                    section="theme"
+                    headerSettings={headerSettings}
+                    defaultTemplateTitle={getDefaultTemplateTitle(activeTemplate, effectiveSlotCount)}
+                    effectiveTheme={effectiveTheme}
+                    activePresetId={activePresetId}
+                    activeEyedropperKey={activeEyedropperKey}
+                    titleInputRef={titleInputRef}
+                    onChangeHeader={(patch) =>
+                      setHeaderSettings((prev) => ({ ...prev, ...patch }))
+                    }
+                    onSelectThemePreset={handleSelectThemePreset}
+                    onChangeColor={handleChangeColor}
+                    onToggleEyedropper={handleToggleEyedropper}
+                    onResetThemeColors={handleResetThemeColors}
+                  />
+                )}
 
-              {activeTemplate.id === 'couples-50' && (
-                <div className="p-4 border border-[#E2DDD3] bg-white rounded-lg space-y-2 text-xs">
-                  <label className="block">
-                    <span className="text-[#636059] font-medium">Couple Footer Names</span>
-                    <input
-                      type="text"
-                      value={headerSettings.coupleNames}
-                      onChange={(e) =>
-                        setHeaderSettings((prev) => ({ ...prev, coupleNames: e.target.value }))
-                      }
-                      className="mt-1 w-full px-2.5 py-1.5 border border-[#DDD7CC] rounded bg-[#FAF8F4] text-[#141416]"
-                    />
-                  </label>
-                </div>
-              )}
+                {inspectorTab === 'title' && (
+                  <ThemeAndTypographyPanel
+                    section="title"
+                    headerSettings={headerSettings}
+                    defaultTemplateTitle={getDefaultTemplateTitle(activeTemplate, effectiveSlotCount)}
+                    effectiveTheme={effectiveTheme}
+                    activePresetId={activePresetId}
+                    activeEyedropperKey={activeEyedropperKey}
+                    titleInputRef={titleInputRef}
+                    onChangeHeader={(patch) =>
+                      setHeaderSettings((prev) => ({ ...prev, ...patch }))
+                    }
+                    onSelectThemePreset={handleSelectThemePreset}
+                    onChangeColor={handleChangeColor}
+                    onToggleEyedropper={handleToggleEyedropper}
+                    onResetThemeColors={handleResetThemeColors}
+                  />
+                )}
 
-              {activeTemplate.group === 'B' && (
-                <div className="p-4 border border-[#E2DDD3] bg-white rounded-lg space-y-2 text-xs">
-                  <label className="block">
-                    <span className="text-[#636059] font-medium">Footer Quote</span>
-                    <input
-                      type="text"
-                      value={headerSettings.footerQuote}
-                      onChange={(e) =>
-                        setHeaderSettings((prev) => ({ ...prev, footerQuote: e.target.value }))
+                {inspectorTab === 'brand' && (
+                  <div className="space-y-4">
+                    <ThemeAndTypographyPanel
+                      section="brand"
+                      headerSettings={headerSettings}
+                      defaultTemplateTitle={getDefaultTemplateTitle(
+                        activeTemplate,
+                        effectiveSlotCount
+                      )}
+                      effectiveTheme={effectiveTheme}
+                      activePresetId={activePresetId}
+                      activeEyedropperKey={activeEyedropperKey}
+                      titleInputRef={titleInputRef}
+                      onChangeHeader={(patch) =>
+                        setHeaderSettings((prev) => ({ ...prev, ...patch }))
                       }
-                      className="mt-1 w-full px-2.5 py-1.5 border border-[#DDD7CC] rounded bg-[#FAF8F4] text-[#141416]"
+                      onSelectThemePreset={handleSelectThemePreset}
+                      onChangeColor={handleChangeColor}
+                      onToggleEyedropper={handleToggleEyedropper}
+                      onResetThemeColors={handleResetThemeColors}
                     />
-                  </label>
-                </div>
-              )}
+
+                    {activeTemplate.id === 'couples-50' && (
+                      <div className="pt-3 border-t border-[#EEEAE1] text-xs">
+                        <label className="block">
+                          <span className="text-[11px] text-[#636059] font-medium">
+                            Couple Footer Names
+                          </span>
+                          <input
+                            type="text"
+                            value={headerSettings.coupleNames}
+                            onChange={(e) =>
+                              setHeaderSettings((prev) => ({
+                                ...prev,
+                                coupleNames: e.target.value,
+                              }))
+                            }
+                            className="mt-1 w-full px-2.5 py-1.5 border border-[#DDD7CC] rounded-md bg-[#FAF8F4] text-[#141416]"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {activeTemplate.group === 'B' && (
+                      <div className="pt-3 border-t border-[#EEEAE1] text-xs">
+                        <label className="block">
+                          <span className="text-[11px] text-[#636059] font-medium">
+                            Footer Quote
+                          </span>
+                          <input
+                            type="text"
+                            value={headerSettings.footerQuote}
+                            onChange={(e) =>
+                              setHeaderSettings((prev) => ({
+                                ...prev,
+                                footerQuote: e.target.value,
+                              }))
+                            }
+                            className="mt-1 w-full px-2.5 py-1.5 border border-[#DDD7CC] rounded-md bg-[#FAF8F4] text-[#141416]"
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </aside>
           </div>
         )}

@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
 import { ensureCanvasFontsLoaded, getFontOption } from '../data/fonts';
+import { getPresetPosterForMovie } from '../data/imdbPresetPosters';
 import { DEFAULT_MOVIES_BY_TEMPLATE, DEFAULT_MOVIE_NIGHT_PASSES } from '../data/movies';
 import { PRODUCT_TEMPLATES, resolveAdaptiveGrid, resolvePageSpec } from '../data/templates';
 import { resolveEffectiveTheme } from '../data/themes';
@@ -60,6 +61,7 @@ async function toFitted3x4DataUrl(src: string): Promise<string | null> {
 
   return new Promise((resolve) => {
     const img = new Image();
+    img.referrerPolicy = 'no-referrer';
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       try {
@@ -105,17 +107,23 @@ async function resolveCustomizationsForExport(
   if (slotMode === 'blank') return customizations;
 
   const resolved: Record<string, UserSlotCustomization> = { ...customizations };
-  const pending = movies.filter((m) => Boolean(customizations[m.id]?.imageDataUrl));
+  const targets = movies
+    .map((m) => {
+      const cur = customizations[m.id];
+      const title = cur?.title || m.title;
+      const year = cur?.year || m.year;
+      const src = cur?.imageDataUrl || getPresetPosterForMovie(title, year)?.posterUrl || '';
+      return { movie: m, cur, src };
+    })
+    .filter((item) => Boolean(item.src));
 
-  for (let i = 0; i < pending.length; i += 15) {
-    const slice = pending.slice(i, i + 15);
+  for (let i = 0; i < targets.length; i += 15) {
+    const slice = targets.slice(i, i + 15);
     await Promise.all(
-      slice.map(async (m) => {
-        const cur = customizations[m.id];
-        if (!cur?.imageDataUrl) return;
-        const dataUrl = await toFitted3x4DataUrl(cur.imageDataUrl);
+      slice.map(async ({ movie, cur, src }) => {
+        const dataUrl = await toFitted3x4DataUrl(src);
         if (dataUrl) {
-          resolved[m.id] = { ...cur, imageDataUrl: dataUrl };
+          resolved[movie.id] = { ...(cur || { rating: 0 }), imageDataUrl: dataUrl };
         }
       })
     );
@@ -135,12 +143,17 @@ async function loadBitmapMap(
     movies.map(
       (m) =>
         new Promise<void>((resolve) => {
-          const src = customizations[m.id]?.imageDataUrl;
+          const cur = customizations[m.id];
+          const src =
+            cur?.imageDataUrl ||
+            getPresetPosterForMovie(cur?.title || m.title, cur?.year || m.year)?.posterUrl ||
+            '';
           if (!src) {
             resolve();
             return;
           }
           const img = new Image();
+          img.referrerPolicy = 'no-referrer';
           img.crossOrigin = 'anonymous';
           img.onload = () => {
             bitmaps[m.id] = img;

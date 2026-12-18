@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { ImagePlus, Search, Trash2, X } from 'lucide-react';
+import { getPresetPosterForMovie } from '../data/imdbPresetPosters';
 import {
   ImdbSearchResult,
   MovieItem,
@@ -14,6 +15,7 @@ interface SlotEditorDrawerProps {
   selectedMovie: MovieItem | null;
   selectedPass: MovieNightPass | null;
   customization: UserSlotCustomization | undefined;
+  embedded?: boolean;
   onUpdateSlot: (movieId: string, patch: Partial<UserSlotCustomization>) => void;
   onUpdatePass: (passId: string, patch: Partial<MovieNightPass>) => void;
   onClose: () => void;
@@ -24,6 +26,7 @@ export const SlotEditorDrawer: React.FC<SlotEditorDrawerProps> = ({
   selectedMovie,
   selectedPass,
   customization,
+  embedded = false,
   onUpdateSlot,
   onUpdatePass,
   onClose,
@@ -35,10 +38,10 @@ export const SlotEditorDrawer: React.FC<SlotEditorDrawerProps> = ({
 
   if (!selectedMovie && !selectedPass) {
     return (
-      <div className="p-4 border border-[#E2DDD3] bg-[#FAF8F4] rounded-lg">
-        <h3 className="text-sm font-semibold text-[#141416]">Slot Inspector</h3>
-        <p className="text-xs text-[#636059] mt-1.5 leading-relaxed">
-          Click any 3:4 movie frame or star row on the canvas to search IMDb and swap its poster, upload custom artwork, edit metadata, or rate 1–5 stars.
+      <div className={embedded ? 'text-xs text-[#636059]' : 'p-4 border border-[#E2DDD3] bg-[#FAF8F4] rounded-lg'}>
+        <h3 className="text-xs font-semibold text-[#141416]">Selected Film</h3>
+        <p className="text-xs text-[#636059] mt-1 leading-relaxed">
+          Click any poster or star row on the canvas to swap its IMDb art, upload an image, edit text, or rate 1–5 stars.
         </p>
       </div>
     );
@@ -46,7 +49,7 @@ export const SlotEditorDrawer: React.FC<SlotEditorDrawerProps> = ({
 
   if (selectedPass) {
     return (
-      <div className="p-4 border border-[#E2DDD3] bg-[#FFFFFF] rounded-lg space-y-3">
+      <div className={embedded ? 'space-y-3' : 'p-4 border border-[#E2DDD3] bg-[#FFFFFF] rounded-lg space-y-3'}>
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-[#141416] truncate">{selectedPass.passType}</h3>
           <button
@@ -120,6 +123,8 @@ export const SlotEditorDrawer: React.FC<SlotEditorDrawerProps> = ({
   const quote = customization?.quote ?? selectedMovie.quote;
   const palette = customization?.palette ?? selectedMovie.palette;
   const rating = customization?.rating ?? 0;
+  const presetPoster = getPresetPosterForMovie(title, year);
+  const previewPosterUrl = customization?.imageDataUrl || presetPoster?.posterUrl || '';
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -212,18 +217,19 @@ export const SlotEditorDrawer: React.FC<SlotEditorDrawerProps> = ({
   };
 
   const handleApplyImdbHit = (hit: ImdbSearchResult) => {
+    const isFile = typeof window !== 'undefined' && window.location.protocol === 'file:';
     onUpdateSlot(selectedMovie.id, {
       title: hit.title,
       year: hit.year || year,
       imdbId: hit.imdbId,
-      imageDataUrl: hit.proxiedPosterUrl,
+      imageDataUrl: isFile ? hit.posterUrl : hit.proxiedPosterUrl,
       posterSource: 'imdb',
     });
     setImdbResults([]);
   };
 
   return (
-    <div className="p-4 border border-[#E2DDD3] bg-[#FFFFFF] rounded-lg space-y-3">
+    <div className={embedded ? 'space-y-3' : 'p-4 border border-[#E2DDD3] bg-[#FFFFFF] rounded-lg space-y-3'}>
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="font-mono-tabular text-[11px] text-[#636059]">
@@ -295,11 +301,13 @@ export const SlotEditorDrawer: React.FC<SlotEditorDrawerProps> = ({
       {template.id !== 'review-log-a4' && (
         <div className="flex items-center gap-3 pt-2 border-t border-[#EEEAE1]">
           <div className="w-16 aspect-[3/4] border border-[#DDD7CC] bg-[#FAF8F4] overflow-hidden flex items-center justify-center shrink-0">
-            {customization?.imageDataUrl ? (
+            {previewPosterUrl ? (
               <img
-                src={customization.imageDataUrl}
+                src={previewPosterUrl}
                 alt={title}
-                className="w-full h-full object-cover"
+                crossOrigin={previewPosterUrl.startsWith('http') ? 'anonymous' : undefined}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain"
               />
             ) : (
               <span className="font-mono-tabular text-[10px] text-[#8E897F]">3:4</span>

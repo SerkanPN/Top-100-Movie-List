@@ -1,11 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpToLine,
+  Crosshair,
   Download,
   FileArchive,
   FileImage,
   Film,
   RefreshCw,
   RotateCcw,
+  Ruler,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -31,6 +42,7 @@ import {
   EditableColorKey,
   EditablePosterTheme,
   ExportedPosterAsset,
+  EyedropperTarget,
   FrameMockupMode,
   ImdbSearchResult,
   MockupAdjustment,
@@ -67,11 +79,29 @@ const DEFAULT_HEADER: CustomHeaderSettings = {
   customTitle: getDefaultTemplateTitle(PRODUCT_TEMPLATES[0]),
   titleFont: 'Playfair Display',
   titleFontSizePt: 26,
+  titleAlign: 'center',
+  titlePlacement: 'top',
+  titleOffsetX: 0,
+  titleOffsetY: 0,
+  titleLetterSpacingEm: 0,
   bodyFont: 'Plus Jakarta Sans',
+  showWatchedFooter: false,
+  brandFooterVisible: true,
+  brandFooterText: 'musicposter.shop',
+  brandFooterFont: 'Plus Jakarta Sans',
+  brandFooterSizePt: 9,
+  brandFooterWeight: '600',
+  brandFooterItalic: false,
+  brandFooterUppercase: false,
+  brandFooterTrackingEm: 0.14,
+  brandFooterColor: '',
+  brandFooterOpacity: 0.85,
+  brandFooterAlign: 'center',
+  brandFooterOffsetX: 0,
+  brandFooterOffsetY: 0,
   customSubtitle: 'Curated Cinema Collection',
   coupleNames: 'Alex & Jordan',
   footerQuote: 'Every Screening Leaves a Mark',
-  showWatchedFooter: false,
 };
 
 function buildTargetedMovieList(
@@ -153,7 +183,8 @@ export default function App() {
     loadJson<Partial<EditablePosterTheme>>(STORAGE_KEYS.themeOverrides, {})
   );
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
-  const [activeEyedropperKey, setActiveEyedropperKey] = useState<EditableColorKey | null>(null);
+  const [activeEyedropperKey, setActiveEyedropperKey] = useState<EyedropperTarget | null>(null);
+  const [showAlignmentGuides, setShowAlignmentGuides] = useState<boolean>(false);
   const [passes, setPasses] = useState<MovieNightPass[]>(() =>
     loadJson(STORAGE_KEYS.passes, DEFAULT_MOVIE_NIGHT_PASSES)
   );
@@ -256,13 +287,19 @@ export default function App() {
     setTimeout(() => setExportFeedback(null), 3500);
   };
 
+  const getApiBase = () =>
+    typeof window !== 'undefined' && window.location.protocol === 'file:'
+      ? 'https://ais-pre-njtwl5d532bicuh3ksubbd-410756176573.asia-southeast1.run.app'
+      : '';
+
   // Fetch IMDb metadata + 3:4 posters from Express backend and place into all slots
   const syncTemplateFromImdb = useCallback(
     async (moviesToSync: MovieItem[], forceOverwrite = false) => {
       if (moviesToSync.length === 0) return;
       setIsSyncingImdb(true);
       try {
-        const res = await fetch('/api/imdb/sync-list', {
+        const apiBase = getApiBase();
+        const res = await fetch(`${apiBase}/api/imdb/sync-list`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -291,13 +328,16 @@ export default function App() {
             if (!forceOverwrite && existing?.imageDataUrl) {
               return;
             }
+            const resolvedUrl = imdb.proxiedPosterUrl.startsWith('/')
+              ? `${apiBase}${imdb.proxiedPosterUrl}`
+              : imdb.proxiedPosterUrl;
             placedCount += 1;
             next[slotId] = {
               ...(existing || { rating: 0 }),
               title: imdb.title || existing?.title,
               year: imdb.year || existing?.year,
               imdbId: imdb.imdbId,
-              imageDataUrl: imdb.proxiedPosterUrl,
+              imageDataUrl: resolvedUrl,
               posterSource: 'imdb',
             };
           });
@@ -319,6 +359,7 @@ export default function App() {
   // Auto-fetch IMDb list & posters into boxes when entering a template with empty slots
   useEffect(() => {
     if (
+      (typeof window !== 'undefined' && window.location.protocol === 'file:') ||
       activeTemplate.id === 'review-log-a4' ||
       activeTemplate.id === 'movie-night-tickets-a4' ||
       slotMode !== 'custom-art'
@@ -401,13 +442,17 @@ export default function App() {
     setActivePresetId(null);
   };
 
-  const handleToggleEyedropper = (key: EditableColorKey) => {
+  const handleToggleEyedropper = (key: EyedropperTarget) => {
     setActiveEyedropperKey((prev) => (prev === key ? null : key));
   };
 
   const handlePickEyedropperColor = (hex: string) => {
     if (!activeEyedropperKey) return;
-    handleChangeColor(activeEyedropperKey, hex);
+    if (activeEyedropperKey === 'brandFooterColor') {
+      setHeaderSettings((prev) => ({ ...prev, brandFooterColor: hex.toUpperCase() }));
+    } else {
+      handleChangeColor(activeEyedropperKey, hex);
+    }
     setActiveEyedropperKey(null);
     notifyExport(`Picked color ${hex.toUpperCase()} from poster`);
   };
@@ -480,7 +525,8 @@ export default function App() {
 
     setIsSyncingImdb(true);
     try {
-      const res = await fetch('/api/imdb/sync-list', {
+      const apiBase = getApiBase();
+      const res = await fetch(`${apiBase}/api/imdb/sync-list`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ customTokens: tokens }),
@@ -499,13 +545,16 @@ export default function App() {
         targets.forEach((slot, idx) => {
           const hit = fetched[idx];
           if (!hit) return;
+          const resolvedUrl = hit.proxiedPosterUrl.startsWith('/')
+            ? `${apiBase}${hit.proxiedPosterUrl}`
+            : hit.proxiedPosterUrl;
           next[slot.id] = {
             ...(next[slot.id] || { rating: 0 }),
             title: hit.title,
             year: hit.year || slot.year,
             director: hit.stars ? hit.stars.split(',')[0].trim() : slot.director,
             imdbId: hit.imdbId,
-            imageDataUrl: hit.proxiedPosterUrl,
+            imageDataUrl: resolvedUrl,
             posterSource: 'imdb',
           };
         });
@@ -514,6 +563,8 @@ export default function App() {
       setSlotMode('custom-art');
       setImdbImportText('');
       notifyExport(`Placed ${targets.length} IMDb films & posters into template`);
+    } catch {
+      notifyExport('IMDb service unavailable offline.');
     } finally {
       setIsSyncingImdb(false);
     }
@@ -669,9 +720,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('studio')}
-            className="font-display text-xl font-bold tracking-tight text-[#141416] whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#141416] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Frame & Star
+            PodsyPro Top Movies Poster
           </button>
 
           {/* Zone 2: Clean Single-Line Text Navigation Links */}
@@ -1058,6 +1109,171 @@ export default function App() {
                 </div>
               )}
 
+              {/* Title Alignment & Positioning Tool Bar */}
+              <div className="bg-white border border-[#E2DDD3] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-[#141416] mr-1">Alignment Tool:</span>
+                  <div className="inline-flex items-center p-0.5 bg-[#EAE5DB] rounded-md">
+                    {(
+                      [
+                        { id: 'left', icon: AlignLeft, label: 'Left Align Title' },
+                        { id: 'center', icon: AlignCenter, label: 'Center Align Title' },
+                        { id: 'right', icon: AlignRight, label: 'Right Align Title' },
+                      ] as const
+                    ).map(({ id, icon: Icon, label }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-label={label}
+                        title={label}
+                        onClick={() =>
+                          setHeaderSettings((prev) => ({ ...prev, titleAlign: id }))
+                        }
+                        className={`p-1.5 rounded cursor-pointer transition-colors ${
+                          headerSettings.titleAlign === id
+                            ? 'bg-white text-[#141416] shadow-xs'
+                            : 'text-[#57534E] hover:text-[#141416]'
+                        }`}
+                      >
+                        <Icon size={13} />
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="inline-flex items-center p-0.5 bg-[#EAE5DB] rounded-md">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setHeaderSettings((prev) => ({
+                          ...prev,
+                          titlePlacement: 'top',
+                          titleOffsetY: 0,
+                        }))
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                        headerSettings.titlePlacement === 'top'
+                          ? 'bg-white text-[#141416] shadow-xs'
+                          : 'text-[#57534E] hover:text-[#141416]'
+                      }`}
+                    >
+                      <ArrowUpToLine size={12} />
+                      Top
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setHeaderSettings((prev) => ({
+                          ...prev,
+                          titlePlacement: 'bottom',
+                          titleOffsetY: 0,
+                        }))
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                        headerSettings.titlePlacement === 'bottom'
+                          ? 'bg-white text-[#141416] shadow-xs'
+                          : 'text-[#57534E] hover:text-[#141416]'
+                      }`}
+                    >
+                      <ArrowDownToLine size={12} />
+                      Bottom
+                    </button>
+                  </div>
+
+                  <div className="inline-flex items-center border border-[#DDD7CC] rounded-md bg-[#FAF8F4]">
+                    <button
+                      type="button"
+                      aria-label="Nudge title left"
+                      title="Nudge title left"
+                      onClick={() =>
+                        setHeaderSettings((prev) => ({
+                          ...prev,
+                          titleOffsetX: Math.max(-40, prev.titleOffsetX - 2),
+                        }))
+                      }
+                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                    >
+                      <ArrowLeft size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Nudge title up"
+                      title="Nudge title up"
+                      onClick={() =>
+                        setHeaderSettings((prev) => ({
+                          ...prev,
+                          titleOffsetY: Math.max(-25, prev.titleOffsetY - 1),
+                        }))
+                      }
+                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                    >
+                      <ArrowUp size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Nudge title down"
+                      title="Nudge title down"
+                      onClick={() =>
+                        setHeaderSettings((prev) => ({
+                          ...prev,
+                          titleOffsetY: Math.min(25, prev.titleOffsetY + 1),
+                        }))
+                      }
+                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                    >
+                      <ArrowDown size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Nudge title right"
+                      title="Nudge title right"
+                      onClick={() =>
+                        setHeaderSettings((prev) => ({
+                          ...prev,
+                          titleOffsetX: Math.min(40, prev.titleOffsetX + 2),
+                        }))
+                      }
+                      className="p-1.5 text-[#57534E] hover:text-[#141416] cursor-pointer"
+                    >
+                      <ArrowRight size={12} />
+                    </button>
+                  </div>
+
+                  <span className="font-mono-tabular text-[11px] text-[#636059]">
+                    X: {headerSettings.titleOffsetX}% · Y: {headerSettings.titleOffsetY}mm
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setHeaderSettings((prev) => ({
+                        ...prev,
+                        titleAlign: 'center',
+                        titleOffsetX: 0,
+                        titleOffsetY: 0,
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#DDD7CC] bg-[#FAF8F4] text-[#141416] hover:bg-[#EFE9DB] text-[11px] font-medium cursor-pointer"
+                  >
+                    <Crosshair size={12} />
+                    Snap Center
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAlignmentGuides((g) => !g)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                      showAlignmentGuides
+                        ? 'bg-[#141416] text-white border-[#141416]'
+                        : 'bg-[#FAF8F4] text-[#57534E] border-[#DDD7CC] hover:text-[#141416]'
+                    }`}
+                  >
+                    <Ruler size={12} />
+                    Guides
+                  </button>
+                </div>
+              </div>
+
               {/* Canvas Viewport */}
               <div className="bg-[#EAE5DB] border border-[#DDD7CC] rounded-xl min-h-[680px]">
                 <PosterCanvas
@@ -1074,9 +1290,13 @@ export default function App() {
                   headerSettings={headerSettings}
                   passes={passes}
                   isSyncingImdb={isSyncingImdb}
+                  showAlignmentGuides={showAlignmentGuides}
                   activeEyedropperKey={activeEyedropperKey}
                   onPickEyedropperColor={handlePickEyedropperColor}
                   onCancelEyedropper={() => setActiveEyedropperKey(null)}
+                  onChangeHeader={(patch) =>
+                    setHeaderSettings((prev) => ({ ...prev, ...patch }))
+                  }
                   onFocusTitleEditor={() => {
                     titleInputRef.current?.focus();
                     titleInputRef.current?.select();
@@ -1277,9 +1497,9 @@ export default function App() {
       {/* Clean Editorial Footer */}
       <footer className="border-t border-[#E2DDD3] bg-[#F6F4EF] mt-12">
         <div className="max-w-[1440px] mx-auto px-6 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-[#636059]">
-          <span>Frame & Star · IMDb-Synced 5-Star Interactive Poster Studio</span>
+          <span>PodsyPro Top Movies Poster · IMDb-Synced 5-Star Interactive Poster Studio</span>
           <span className="font-mono-tabular">
-            Strict 3:4 Poster Slots · A1 & 40&quot; Formats · Portrait / Landscape / Square
+            Strict 3:4 Poster Slots · A1 & 40&quot; Formats · musicposter.shop
           </span>
         </div>
       </footer>

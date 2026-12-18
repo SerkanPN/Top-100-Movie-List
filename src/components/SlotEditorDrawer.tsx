@@ -129,25 +129,49 @@ export const SlotEditorDrawer: React.FC<SlotEditorDrawerProps> = ({
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        canvas.width = 360;
-        canvas.height = 480;
+        canvas.width = 450;
+        canvas.height = 600;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        const targetRatio = 3 / 4;
-        const srcRatio = img.width / img.height;
-        let sx = 0,
-          sy = 0,
-          sw = img.width,
-          sh = img.height;
-        if (srcRatio > targetRatio) {
-          sw = img.height * targetRatio;
-          sx = (img.width - sw) / 2;
-        } else {
-          sh = img.width / targetRatio;
-          sy = (img.height - sh) / 2;
+
+        // Sample edge color so full image fits cleanly inside 3:4 without cropping
+        let edgeFill = '#121319';
+        try {
+          const sc = document.createElement('canvas');
+          sc.width = 16;
+          sc.height = 16;
+          const sctx = sc.getContext('2d');
+          if (sctx) {
+            sctx.drawImage(img, 0, 0, 16, 16);
+            const data = sctx.getImageData(0, 0, 16, 16).data;
+            let r = 0, g = 0, b = 0, c = 0;
+            for (let y = 1; y < 15; y++) {
+              for (const x of [0, 15]) {
+                const i = (y * 16 + x) * 4;
+                if (data[i + 3] > 20) {
+                  r += data[i];
+                  g += data[i + 1];
+                  b += data[i + 2];
+                  c++;
+                }
+              }
+            }
+            if (c > 0) {
+              edgeFill = `rgb(${Math.round(r / c)}, ${Math.round(g / c)}, ${Math.round(b / c)})`;
+            }
+          }
+        } catch {
+          // Keep default dark backdrop
         }
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, 360, 480);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.86);
+
+        ctx.fillStyle = edgeFill;
+        ctx.fillRect(0, 0, 450, 600);
+        const scale = Math.min(450 / Math.max(1, img.width), 600 / Math.max(1, img.height));
+        const dw = img.width * scale;
+        const dh = img.height * scale;
+        ctx.drawImage(img, (450 - dw) / 2, (600 - dh) / 2, dw, dh);
+
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.9);
         onUpdateSlot(selectedMovie.id, {
           imageDataUrl: compressedUrl,
           posterSource: 'upload',
@@ -164,11 +188,24 @@ export const SlotEditorDrawer: React.FC<SlotEditorDrawerProps> = ({
     if (!q) return;
     setIsSearchingImdb(true);
     try {
-      const res = await fetch(`/api/imdb/search?q=${encodeURIComponent(q)}`);
+      const apiBase =
+        typeof window !== 'undefined' && window.location.protocol === 'file:'
+          ? 'https://ais-pre-njtwl5d532bicuh3ksubbd-410756176573.asia-southeast1.run.app'
+          : '';
+      const res = await fetch(`${apiBase}/api/imdb/search?q=${encodeURIComponent(q)}`);
       if (res.ok) {
         const data = (await res.json()) as { results?: ImdbSearchResult[] };
-        setImdbResults((data.results || []).slice(0, 5));
+        setImdbResults(
+          (data.results || []).slice(0, 5).map((hit) => ({
+            ...hit,
+            proxiedPosterUrl: hit.proxiedPosterUrl.startsWith('/')
+              ? `${apiBase}${hit.proxiedPosterUrl}`
+              : hit.proxiedPosterUrl,
+          }))
+        );
       }
+    } catch {
+      // Ignore offline lookup failure gracefully
     } finally {
       setIsSearchingImdb(false);
     }

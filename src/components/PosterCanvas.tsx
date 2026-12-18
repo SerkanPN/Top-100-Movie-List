@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ImagePlus, Pipette, Scissors } from 'lucide-react';
 import { getFontOption } from '../data/fonts';
 import { resolveAdaptiveGrid, resolvePageSpec } from '../data/templates';
 import {
   CustomHeaderSettings,
-  EditableColorKey,
   EditablePosterTheme,
+  EyedropperTarget,
   FrameMockupMode,
   MovieItem,
   MovieNightPass,
@@ -32,9 +32,11 @@ interface PosterCanvasProps {
   headerSettings: CustomHeaderSettings;
   passes: MovieNightPass[];
   isSyncingImdb?: boolean;
-  activeEyedropperKey?: EditableColorKey | null;
+  showAlignmentGuides?: boolean;
+  activeEyedropperKey?: EyedropperTarget | null;
   onPickEyedropperColor?: (hex: string) => void;
   onCancelEyedropper?: () => void;
+  onChangeHeader?: (patch: Partial<CustomHeaderSettings>) => void;
   onFocusTitleEditor?: () => void;
   onSelectSlot: (movie: MovieItem) => void;
   onRateSlot: (movieId: string, rating: number) => void;
@@ -201,9 +203,11 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
   headerSettings,
   passes,
   isSyncingImdb,
+  showAlignmentGuides,
   activeEyedropperKey,
   onPickEyedropperColor,
   onCancelEyedropper,
+  onChangeHeader,
   onFocusTitleEditor,
   onSelectSlot,
   onRateSlot,
@@ -213,17 +217,30 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
   const theme = effectiveTheme;
   const titleFontOption = getFontOption(headerSettings.titleFont);
   const bodyFontOption = getFontOption(headerSettings.bodyFont);
+  const brandFontOption = getFontOption(headerSettings.brandFooterFont);
   const headerTitleText = headerSettings.customTitle.trim();
+  const brandFooterText = (headerSettings.brandFooterText || '').trim();
+  const showBrandFooter = headerSettings.brandFooterVisible !== false && brandFooterText.length > 0;
   const scaleZ = zoomPercent / 100;
   const titleFontPx = Math.max(10, headerSettings.titleFontSizePt * 0.72 * scaleZ);
+  const brandFontPx = Math.max(5.5, (headerSettings.brandFooterSizePt || 9) * 0.72 * scaleZ);
   const pageSpec = resolvePageSpec(ratioKey, orientationMode);
   const [edgeColors, setEdgeColors] = useState<Record<string, string>>({});
+  const [isDraggingTitle, setIsDraggingTitle] = useState(false);
+  const titleDragRef = useRef<{
+    startX: number;
+    startY: number;
+    initOffsetX: number;
+    initOffsetY: number;
+    moved: boolean;
+  } | null>(null);
   const effectiveSlotCount =
     template.group === 'A' || template.id === 'top10-filmstrip'
       ? movies.length
       : template.slotCount;
   const grid = resolveAdaptiveGrid(template.id, effectiveSlotCount, orientationMode);
   const showWatchedFooter = headerSettings.showWatchedFooter === true;
+  const titleAtBottom = headerSettings.titlePlacement === 'bottom';
 
   const baseWidthPx =
     orientationMode === 'landscape' ? 880 : orientationMode === 'square' ? 740 : 640;
@@ -301,9 +318,156 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
 
   const sheetWidthPx = frameMode !== 'flat' ? Math.max(240, scaledWidth - 62) : scaledWidth;
   const sheetHeightPx = sheetWidthPx * (pageSpec.heightMm / pageSpec.widthMm);
+  const scaleFactorMm = Math.min(pageSpec.widthMm, pageSpec.heightMm) / 594;
+  const mmToCanvasPx = (sheetWidthPx / pageSpec.widthMm) * scaleFactorMm;
   const cleanFooterQuote = headerSettings.footerQuote
     .replace(/\s*·\s*300 DPI Edition/gi, '')
     .trim();
+
+  const handleTitlePointerDown = (e: React.PointerEvent<HTMLHeadingElement>) => {
+    if (activeEyedropperKey) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    titleDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      initOffsetX: headerSettings.titleOffsetX,
+      initOffsetY: headerSettings.titleOffsetY,
+      moved: false,
+    };
+  };
+
+  const handleTitlePointerMove = (e: React.PointerEvent<HTMLHeadingElement>) => {
+    const drag = titleDragRef.current;
+    if (!drag || !onChangeHeader) return;
+    const rawDxPx = e.clientX - drag.startX;
+    const rawDyPx = e.clientY - drag.startY;
+    if (Math.hypot(rawDxPx, rawDyPx) >= 3) {
+      drag.moved = true;
+      setIsDraggingTitle(true);
+    }
+    if (!drag.moved) return;
+
+    const innerW = Math.max(200, sheetWidthPx * 0.914);
+    const nextX = drag.initOffsetX + (rawDxPx / innerW) * 100;
+    const nextY = drag.initOffsetY + rawDyPx / Math.max(0.25, mmToCanvasPx);
+    const snappedX = Math.abs(nextX) < 1.5 ? 0 : Math.max(-40, Math.min(40, Math.round(nextX)));
+    const snappedY = Math.abs(nextY) < 1 ? 0 : Math.max(-25, Math.min(25, Math.round(nextY * 2) / 2));
+
+    onChangeHeader({
+      titleOffsetX: snappedX,
+      titleOffsetY: snappedY,
+    });
+  };
+
+  const handleTitlePointerUp = () => {
+    const drag = titleDragRef.current;
+    titleDragRef.current = null;
+    setIsDraggingTitle(false);
+    if (drag && !drag.moved) {
+      onFocusTitleEditor?.();
+    }
+  };
+
+  const renderPosterTitle = (extraClass = '', borderBottomColor?: string) => {
+    if (!headerTitleText) return null;
+    const offsetXPct = headerSettings.titleOffsetX || 0;
+    const offsetYPx = (headerSettings.titleOffsetY || 0) * mmToCanvasPx;
+    return (
+      <div
+        className={`w-full shrink-0 ${extraClass}`}
+        style={{
+          textAlign: headerSettings.titleAlign,
+          borderBottomWidth: borderBottomColor ? '1px' : undefined,
+          borderBottomStyle: borderBottomColor ? 'solid' : undefined,
+          borderBottomColor: borderBottomColor || undefined,
+        }}
+      >
+        <h2
+          onPointerDown={handleTitlePointerDown}
+          onPointerMove={handleTitlePointerMove}
+          onPointerUp={handleTitlePointerUp}
+          onPointerCancel={handleTitlePointerUp}
+          title="Drag to move title on canvas · Click to edit"
+          className="font-bold tracking-tight leading-tight cursor-grab active:cursor-grabbing hover:opacity-85 transition-opacity select-none"
+          style={{
+            fontFamily: titleFontOption.family,
+            color: theme.titleColor,
+            fontSize: `${titleFontPx}px`,
+            letterSpacing: `${headerSettings.titleLetterSpacingEm || 0}em`,
+            transform: `translate(${offsetXPct}%, ${offsetYPx}px)`,
+          }}
+        >
+          {headerTitleText}
+        </h2>
+      </div>
+    );
+  };
+
+  const renderBrandFooter = (extraClass = '') => {
+    if (!showBrandFooter) return null;
+    const offsetXPct = headerSettings.brandFooterOffsetX || 0;
+    const offsetYPx = (headerSettings.brandFooterOffsetY || 0) * mmToCanvasPx;
+    const brandColor = headerSettings.brandFooterColor.trim() || theme.textMuted;
+    return (
+      <div
+        className={`w-full shrink-0 pt-0.5 leading-none select-none ${extraClass}`}
+        style={{
+          textAlign: headerSettings.brandFooterAlign || 'center',
+          transform: `translate(${offsetXPct}%, ${offsetYPx}px)`,
+        }}
+      >
+        <span
+          style={{
+            fontFamily: brandFontOption.family,
+            fontSize: `${brandFontPx}px`,
+            fontWeight: Number(headerSettings.brandFooterWeight || '600'),
+            fontStyle: headerSettings.brandFooterItalic ? 'italic' : 'normal',
+            textTransform: headerSettings.brandFooterUppercase ? 'uppercase' : 'none',
+            letterSpacing: `${headerSettings.brandFooterTrackingEm ?? 0.14}em`,
+            color: brandColor,
+            opacity: headerSettings.brandFooterOpacity ?? 0.85,
+          }}
+        >
+          {brandFooterText}
+        </span>
+      </div>
+    );
+  };
+
+  const renderAlignmentGuidesOverlay = () => {
+    if (!showAlignmentGuides && !isDraggingTitle) return null;
+    const centeredX = (headerSettings.titleOffsetX || 0) === 0;
+    return (
+      <div className="absolute inset-0 pointer-events-none z-20">
+        {/* Vertical Center Line */}
+        <div
+          className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 border-l border-dashed"
+          style={{
+            borderColor: centeredX ? '#D4AF37' : 'rgba(212, 175, 55, 0.45)',
+          }}
+        />
+        {/* Horizontal Center Line */}
+        <div
+          className="absolute left-0 right-0 top-1/2 -translate-y-1/2 border-t border-dashed"
+          style={{ borderColor: 'rgba(212, 175, 55, 0.3)' }}
+        />
+        {/* Quarter Rules */}
+        <div
+          className="absolute top-0 bottom-0 left-1/4 border-l border-dotted"
+          style={{ borderColor: 'rgba(212, 175, 55, 0.25)' }}
+        />
+        <div
+          className="absolute top-0 bottom-0 left-3/4 border-l border-dotted"
+          style={{ borderColor: 'rgba(212, 175, 55, 0.25)' }}
+        />
+        {isDraggingTitle && (
+          <div className="absolute top-2 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-[#141416]/90 text-white font-mono-tabular text-[10px]">
+            {centeredX ? 'CENTER SNAP' : `X: ${headerSettings.titleOffsetX}% · Y: ${headerSettings.titleOffsetY}mm`}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const handleCanvasClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!activeEyedropperKey || !onPickEyedropperColor) return;
@@ -355,6 +519,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
                 border: `1.5px solid ${theme.border}`,
               }}
             >
+              {renderAlignmentGuidesOverlay()}
               <div className="absolute inset-0 flex flex-col justify-between" style={{ padding: '2.5%' }}>
                 {renderSheetContent()}
               </div>
@@ -370,6 +535,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
               border: `1.5px solid ${theme.border}`,
             }}
           >
+            {renderAlignmentGuidesOverlay()}
             <div className="absolute inset-0 flex flex-col justify-between" style={{ padding: '2.5%' }}>
               {renderSheetContent()}
             </div>
@@ -389,9 +555,10 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
 
       const innerW = sheetWidthPx * 0.914;
       const innerH = sheetHeightPx * 0.914;
-      const headerReserved = headerTitleText ? Math.max(28 * scaleZ, titleFontPx * 1.45 + 10 * scaleZ) : 6 * scaleZ;
-      const footerReserved = showWatchedFooter ? 20 * scaleZ : 3 * scaleZ;
-      const availGridH = Math.max(120, innerH - headerReserved - footerReserved);
+      const titleReserved = headerTitleText ? Math.max(28 * scaleZ, titleFontPx * 1.45 + 10 * scaleZ) : 6 * scaleZ;
+      const watchedReserved = showWatchedFooter ? 20 * scaleZ : 0;
+      const brandReserved = showBrandFooter ? Math.max(13 * scaleZ, brandFontPx * 1.7 + 4 * scaleZ) : 2 * scaleZ;
+      const availGridH = Math.max(120, innerH - titleReserved - watchedReserved - brandReserved);
       const colGapPx = (dense20 ? 3 : dense10 ? 5 : isTop10 ? 18 : isTop20 ? 12 : 9) * scaleZ;
       const rowGapPx = (dense20 ? 3 : dense10 ? 3 : isTop10 ? 11 : isTop20 ? 8 : 5) * scaleZ;
       const cellW = (innerW - colGapPx * (grid.cols - 1)) / grid.cols;
@@ -405,26 +572,12 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
 
       return (
         <div
+          key={`tpl-${template.id}`}
           className="w-full h-full flex flex-col justify-between p-[1.8%] overflow-hidden"
           style={{ border: `0.75px solid ${theme.slotBorder}` }}
         >
-          {/* Title-Only Poster Header */}
-          {headerTitleText && (
-            <div className="text-center pb-1.5 shrink-0">
-              <h2
-                onClick={onFocusTitleEditor}
-                title="Click to edit poster title"
-                className="font-bold tracking-tight leading-tight cursor-pointer hover:opacity-85 transition-opacity"
-                style={{
-                  fontFamily: titleFontOption.family,
-                  color: theme.titleColor,
-                  fontSize: `${titleFontPx}px`,
-                }}
-              >
-                {headerTitleText}
-              </h2>
-            </div>
-          )}
+          {/* Title-Only Poster Header (when Top) */}
+          {!titleAtBottom && renderPosterTitle('pb-1.5')}
 
           {/* Grid of Uniform Strict 3:4 Poster Slots */}
           <div
@@ -501,7 +654,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             })}
           </div>
 
-          {/* Optional Counter Footer */}
+          {/* Optional Counter Footer + Title (if Bottom) + Always Bottom-Center Brand Watermark */}
           {showWatchedFooter && (
             <div
               className="pt-1 shrink-0 flex items-center justify-center text-[9px] font-mono-tabular tracking-[0.22em] uppercase"
@@ -512,6 +665,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
               </span>
             </div>
           )}
+          {titleAtBottom && renderPosterTitle('pt-1.5')}
+          {renderBrandFooter()}
         </div>
       );
     }
@@ -521,25 +676,11 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
       const twoCol = grid.cols === 2;
       return (
         <div
+          key={`tpl-${template.id}`}
           className="w-full h-full flex flex-col justify-between p-[2.5%]"
           style={{ border: `1px solid ${theme.slotBorder}` }}
         >
-          {headerTitleText && (
-            <div className="text-center pb-2">
-              <h2
-                onClick={onFocusTitleEditor}
-                title="Click to edit poster title"
-                className="font-bold tracking-tight leading-tight cursor-pointer hover:opacity-85 transition-opacity"
-                style={{
-                  fontFamily: titleFontOption.family,
-                  color: theme.titleColor,
-                  fontSize: `${titleFontPx}px`,
-                }}
-              >
-                {headerTitleText}
-              </h2>
-            </div>
-          )}
+          {!titleAtBottom && renderPosterTitle('pb-2')}
 
           <div
             className={`flex-1 grid gap-2.5 py-1 ${
@@ -630,6 +771,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           <div className="text-center pt-1.5 font-mono-tabular text-[8px] tracking-widest uppercase" style={{ color: theme.textMuted }}>
             {cleanFooterQuote}
           </div>
+          {titleAtBottom && renderPosterTitle('pt-1.5')}
+          {renderBrandFooter()}
         </div>
       );
     }
@@ -643,23 +786,13 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
 
       return (
         <div
+          key={`tpl-${template.id}`}
           className="w-full h-full flex flex-col justify-between p-[3%] font-mono-tabular"
           style={{ border: `1px solid ${theme.slotBorder}` }}
         >
-          {headerTitleText && (
-            <div className="text-center pb-2.5 border-b border-dashed" style={{ borderColor: theme.border }}>
-              <h2
-                onClick={onFocusTitleEditor}
-                title="Click to edit poster title"
-                className="font-bold tracking-tight leading-tight cursor-pointer hover:opacity-85 transition-opacity"
-                style={{
-                  fontFamily: titleFontOption.family,
-                  color: theme.titleColor,
-                  fontSize: `${titleFontPx}px`,
-                }}
-              >
-                {headerTitleText}
-              </h2>
+          {!titleAtBottom && (
+            <div className="pb-2.5 border-b border-dashed" style={{ borderColor: theme.border }}>
+              {renderPosterTitle()}
             </div>
           )}
 
@@ -730,6 +863,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             <div className="text-[7.5px] tracking-widest uppercase" style={{ color: theme.textMuted }}>
               {cleanFooterQuote}
             </div>
+            {titleAtBottom && renderPosterTitle('pt-1')}
+            {renderBrandFooter()}
           </div>
         </div>
       );
@@ -739,21 +874,10 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
     if (template.id === 'top4-pantone') {
       const fourCol = grid.cols === 4;
       return (
-        <div className="w-full h-full flex flex-col justify-between p-[2.5%]">
-          {headerTitleText && (
-            <div className="pb-2 border-b text-center" style={{ borderColor: theme.border }}>
-              <h2
-                onClick={onFocusTitleEditor}
-                title="Click to edit poster title"
-                className="font-bold tracking-tight leading-tight cursor-pointer hover:opacity-85 transition-opacity"
-                style={{
-                  fontFamily: titleFontOption.family,
-                  color: theme.titleColor,
-                  fontSize: `${titleFontPx}px`,
-                }}
-              >
-                {headerTitleText}
-              </h2>
+        <div key={`tpl-${template.id}`} className="w-full h-full flex flex-col justify-between p-[2.5%]">
+          {!titleAtBottom && (
+            <div className="pb-2 border-b" style={{ borderColor: theme.border }}>
+              {renderPosterTitle()}
             </div>
           )}
 
@@ -825,6 +949,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           <div className="text-center font-mono-tabular text-[8px] tracking-widest uppercase" style={{ color: theme.textMuted }}>
             {cleanFooterQuote}
           </div>
+          {titleAtBottom && renderPosterTitle('pt-1.5')}
+          {renderBrandFooter()}
         </div>
       );
     }
@@ -836,25 +962,11 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
 
       return (
         <div
+          key={`tpl-${template.id}`}
           className="w-full h-full flex flex-col justify-between p-[2%]"
           style={{ border: `0.75px solid ${theme.slotBorder}` }}
         >
-          {headerTitleText && (
-            <div className="text-center pb-1.5">
-              <h2
-                onClick={onFocusTitleEditor}
-                title="Click to edit poster title"
-                className="font-bold tracking-tight leading-tight cursor-pointer hover:opacity-85 transition-opacity"
-                style={{
-                  fontFamily: titleFontOption.family,
-                  color: theme.titleColor,
-                  fontSize: `${titleFontPx}px`,
-                }}
-              >
-                {headerTitleText}
-              </h2>
-            </div>
-          )}
+          {!titleAtBottom && renderPosterTitle('pb-1.5')}
 
           <div className="flex-1 flex flex-col justify-center gap-2.5 min-h-0">
             {Array.from({ length: stripRows }).map((_, stripIdx) => (
@@ -973,6 +1085,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
               {cleanFooterQuote} · {ratedCount} / {effectiveSlotCount}
             </div>
           )}
+          {titleAtBottom && renderPosterTitle('pt-1.5')}
+          {renderBrandFooter()}
         </div>
       );
     }
@@ -981,23 +1095,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
     if (template.id === 'review-log-a4') {
       const twoCol = grid.cols === 2;
       return (
-        <div className="w-full h-full flex flex-col justify-between p-[2.5%]" style={{ border: `0.75px solid ${theme.slotBorder}` }}>
-          {headerTitleText && (
-            <div className="text-center pb-2">
-              <h2
-                onClick={onFocusTitleEditor}
-                title="Click to edit poster title"
-                className="font-bold tracking-tight leading-tight cursor-pointer hover:opacity-85 transition-opacity"
-                style={{
-                  fontFamily: titleFontOption.family,
-                  color: theme.titleColor,
-                  fontSize: `${titleFontPx}px`,
-                }}
-              >
-                {headerTitleText}
-              </h2>
-            </div>
-          )}
+        <div key={`tpl-${template.id}`} className="w-full h-full flex flex-col justify-between p-[2.5%]" style={{ border: `0.75px solid ${theme.slotBorder}` }}>
+          {!titleAtBottom && renderPosterTitle('pb-2')}
 
           <div
             className={`flex-1 grid gap-1.5 py-1 ${
@@ -1055,6 +1154,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           <div className="text-center pt-1 font-mono-tabular text-[7.5px] tracking-widest uppercase" style={{ color: theme.textMuted }}>
             {ratedCount} / 12 Entries Rated
           </div>
+          {titleAtBottom && renderPosterTitle('pt-1.5')}
+          {renderBrandFooter()}
         </div>
       );
     }
@@ -1062,23 +1163,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
     // #12 Printable Movie Night Ticket Set (4 Cut-Out VIP Passes)
     const twoCol = grid.cols === 2;
     return (
-      <div className="w-full h-full flex flex-col justify-between p-[2.5%]">
-        {headerTitleText && (
-          <div className="text-center pb-2">
-            <h2
-              onClick={onFocusTitleEditor}
-              title="Click to edit poster title"
-              className="font-bold tracking-tight leading-tight cursor-pointer hover:opacity-85 transition-opacity"
-              style={{
-                fontFamily: titleFontOption.family,
-                color: theme.titleColor,
-                fontSize: `${titleFontPx}px`,
-              }}
-            >
-              {headerTitleText}
-            </h2>
-          </div>
-        )}
+      <div key={`tpl-${template.id}`} className="w-full h-full flex flex-col justify-between p-[2.5%]">
+        {!titleAtBottom && renderPosterTitle('pb-2')}
 
         <div
           className={`flex-1 grid gap-2.5 py-1 ${
@@ -1145,6 +1231,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
         <div className="text-center pt-1 font-mono-tabular text-[7.5px] tracking-widest uppercase" style={{ color: theme.textMuted }}>
           Every Screening Leaves a Mark
         </div>
+        {titleAtBottom && renderPosterTitle('pt-1.5')}
+        {renderBrandFooter()}
       </div>
     );
   }

@@ -1,10 +1,14 @@
 import { CompetitorShop, VisualPromptItem } from '../types/studio';
+import darkCinemaWallImg from '../assets/images/mockup_dark_cinema_wall_1797520144197.jpg';
+import handsScaleA2Img from '../assets/images/mockup_hands_scale_a2_1797520144339.jpg';
+import goldPenStarsImg from '../assets/images/mockup_gold_pen_stars_1797520143160.jpg';
+import cinemaTicketsFlatlayImg from '../assets/images/mockup_cinema_tickets_flatlay_1797520143658.jpg';
 
 export const STUDIO_MOCKUP_IMAGES = {
-  darkCinemaWall: '/src/assets/images/mockup_dark_cinema_wall_1797520144197.jpg',
-  handsScaleA2: '/src/assets/images/mockup_hands_scale_a2_1797520144339.jpg',
-  goldPenStars: '/src/assets/images/mockup_gold_pen_stars_1797520143160.jpg',
-  cinemaTicketsFlatlay: '/src/assets/images/mockup_cinema_tickets_flatlay_1797520143658.jpg',
+  darkCinemaWall: darkCinemaWallImg,
+  handsScaleA2: handsScaleA2Img,
+  goldPenStars: goldPenStarsImg,
+  cinemaTicketsFlatlay: cinemaTicketsFlatlayImg,
 };
 
 export const COMPETITOR_SHOPS: CompetitorShop[] = [

@@ -75,6 +75,9 @@ export interface EditablePosterTheme extends TemplateTheme {
 }
 
 export type EditableColorKey = keyof EditablePosterTheme;
+export type EyedropperTarget = EditableColorKey | 'brandFooterColor';
+export type TextAlignOption = 'left' | 'center' | 'right';
+export type TitlePlacementOption = 'top' | 'bottom';
 
 export interface PosterThemePreset {
   id: string;
@@ -142,8 +145,27 @@ export interface CustomHeaderSettings {
   customTitle: string;
   titleFont: string;
   titleFontSizePt: number;
+  titleAlign: TextAlignOption;
+  titlePlacement: TitlePlacementOption;
+  titleOffsetX: number; // % of inner width (-40 to +40)
+  titleOffsetY: number; // mm offset at A1 scale (-30 to +30)
+  titleLetterSpacingEm: number; // tracking (-0.04 to 0.35 em)
   bodyFont: string;
   showWatchedFooter: boolean;
+  // Bottom center brand watermark (musicposter.shop) - always on by default & fully editable
+  brandFooterVisible: boolean;
+  brandFooterText: string;
+  brandFooterFont: string;
+  brandFooterSizePt: number;
+  brandFooterWeight: '400' | '600' | '700';
+  brandFooterItalic: boolean;
+  brandFooterUppercase: boolean;
+  brandFooterTrackingEm: number;
+  brandFooterColor: string; // '' = auto theme muted/accent
+  brandFooterOpacity: number; // 0.2 to 1
+  brandFooterAlign: TextAlignOption;
+  brandFooterOffsetX: number; // % of inner width (-40 to +40)
+  brandFooterOffsetY: number; // mm offset at A1 scale (-15 to +15)
   customSubtitle: string;
   coupleNames: string;
   footerQuote: string;

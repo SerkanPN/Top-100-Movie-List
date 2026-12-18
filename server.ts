@@ -89,7 +89,7 @@ async function queryImdbSuggestion(query: string): Promise<ImdbMovieResult[]> {
 
   const response = await fetch(endpoint, {
     headers: {
-      'User-Agent': 'Mozilla/5.0 (compatible; FrameAndStar/1.0)',
+      'User-Agent': 'Mozilla/5.0 (compatible; PodsyProTopMoviesPoster/1.0)',
       Accept: 'application/json',
     },
   });
@@ -168,6 +168,15 @@ async function runInBatches<T, R>(
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+  app.use('/api/imdb', (_req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (_req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   // Search IMDb titles + posters live
   app.get('/api/imdb/search', async (req, res) => {
@@ -253,13 +262,13 @@ async function startServer() {
 
     try {
       let upstream = await fetch(normalized, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FrameAndStar/1.0)' },
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PodsyProTopMoviesPoster/1.0)' },
       });
 
       // Fallback to unresized URL if SX450 variant wasn't cached on CDN
       if (!upstream.ok && normalized !== parsed.toString()) {
         upstream = await fetch(parsed.toString(), {
-          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FrameAndStar/1.0)' },
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PodsyProTopMoviesPoster/1.0)' },
         });
       }
 
@@ -307,7 +316,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Frame & Star server running on http://0.0.0.0:${PORT}`);
+    console.log(`PodsyPro Top Movies Poster server running on http://0.0.0.0:${PORT}`);
   });
 }
 

@@ -1,11 +1,22 @@
 import React, { useState } from 'react';
-import { Pipette, RotateCcw } from 'lucide-react';
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowDownToLine,
+  ArrowUpToLine,
+  Crosshair,
+  Pipette,
+  RotateCcw,
+} from 'lucide-react';
 import { PALETTE_SWATCHES, POSTER_THEME_PRESETS } from '../data/themes';
 import {
   CustomHeaderSettings,
   EditableColorKey,
   EditablePosterTheme,
+  EyedropperTarget,
   PosterThemePreset,
+  TextAlignOption,
 } from '../types/studio';
 import { FontPreviewSelect } from './FontPreviewSelect';
 
@@ -14,12 +25,12 @@ interface ThemeAndTypographyPanelProps {
   defaultTemplateTitle: string;
   effectiveTheme: EditablePosterTheme;
   activePresetId: string | null;
-  activeEyedropperKey: EditableColorKey | null;
+  activeEyedropperKey: EyedropperTarget | null;
   titleInputRef?: React.RefObject<HTMLInputElement | null>;
   onChangeHeader: (patch: Partial<CustomHeaderSettings>) => void;
   onSelectThemePreset: (preset: PosterThemePreset) => void;
   onChangeColor: (key: EditableColorKey, hex: string) => void;
-  onToggleEyedropper: (key: EditableColorKey) => void;
+  onToggleEyedropper: (key: EyedropperTarget) => void;
   onResetThemeColors: () => void;
 }
 
@@ -58,23 +69,31 @@ export const ThemeAndTypographyPanel: React.FC<ThemeAndTypographyPanelProps> = (
   onResetThemeColors,
 }) => {
   const [showAllColors, setShowAllColors] = useState(true);
+  const resolvedBrandHex = (
+    normalizeHexInput(headerSettings.brandFooterColor) || effectiveTheme.textMuted
+  ).toUpperCase();
 
   return (
     <div className="space-y-4">
-      {/* 1. Header Title & Font Studio (50 Previewed Fonts) */}
+      {/* 1. Header Title, Position & Font Studio (50 Previewed Fonts) */}
       <div className="p-4 border border-[#E2DDD3] bg-white rounded-lg space-y-3 text-xs">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-[#141416]">Header Title & Fonts</h3>
+          <h3 className="text-sm font-semibold text-[#141416]">Header Title, Position & Fonts</h3>
           <button
             type="button"
             onClick={() =>
               onChangeHeader({
                 customTitle: defaultTemplateTitle,
                 titleFontSizePt: 26,
+                titleAlign: 'center',
+                titlePlacement: 'top',
+                titleOffsetX: 0,
+                titleOffsetY: 0,
+                titleLetterSpacingEm: 0,
               })
             }
             className="text-[11px] text-[#636059] hover:text-[#141416] inline-flex items-center gap-1 cursor-pointer"
-            title="Reset title text & size"
+            title="Reset title text, alignment & position"
           >
             <RotateCcw size={11} />
             Reset
@@ -83,7 +102,7 @@ export const ThemeAndTypographyPanel: React.FC<ThemeAndTypographyPanelProps> = (
 
         <label className="block">
           <span className="text-[11px] font-medium text-[#57534E]">
-            Poster Title Text (Editable)
+            Poster Title Text (Editable · Drag on Canvas to Move)
           </span>
           <input
             ref={titleInputRef}
@@ -95,22 +114,162 @@ export const ThemeAndTypographyPanel: React.FC<ThemeAndTypographyPanelProps> = (
           />
         </label>
 
-        <div>
-          <div className="flex items-center justify-between text-[11px] font-medium text-[#57534E]">
-            <span>Title Font Size</span>
-            <span className="font-mono-tabular text-[#141416] font-semibold">
-              {headerSettings.titleFontSizePt} pt
+        {/* Alignment & Placement Controls */}
+        <div className="grid grid-cols-2 gap-2 pt-0.5">
+          <div>
+            <span className="text-[11px] font-medium text-[#57534E] block mb-1">
+              Horizontal Align
             </span>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#EAE5DB] rounded-md">
+              {(
+                [
+                  { id: 'left', icon: AlignLeft, label: 'Align left' },
+                  { id: 'center', icon: AlignCenter, label: 'Align center' },
+                  { id: 'right', icon: AlignRight, label: 'Align right' },
+                ] as const
+              ).map(({ id, icon: Icon, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-label={label}
+                  title={label}
+                  onClick={() => onChangeHeader({ titleAlign: id as TextAlignOption })}
+                  className={`py-1 flex items-center justify-center rounded transition-colors cursor-pointer ${
+                    headerSettings.titleAlign === id
+                      ? 'bg-white text-[#141416] shadow-xs'
+                      : 'text-[#57534E] hover:text-[#141416]'
+                  }`}
+                >
+                  <Icon size={13} />
+                </button>
+              ))}
+            </div>
           </div>
-          <input
-            type="range"
-            min={14}
-            max={44}
-            step={1}
-            value={headerSettings.titleFontSizePt}
-            onChange={(e) => onChangeHeader({ titleFontSizePt: Number(e.target.value) })}
-            className="mt-1 w-full accent-[#141416] cursor-pointer"
-          />
+
+          <div>
+            <span className="text-[11px] font-medium text-[#57534E] block mb-1">
+              Vertical Placement
+            </span>
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#EAE5DB] rounded-md">
+              <button
+                type="button"
+                onClick={() => onChangeHeader({ titlePlacement: 'top', titleOffsetY: 0 })}
+                className={`py-1 flex items-center justify-center gap-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                  headerSettings.titlePlacement === 'top'
+                    ? 'bg-white text-[#141416] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#141416]'
+                }`}
+              >
+                <ArrowUpToLine size={12} />
+                Top
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeHeader({ titlePlacement: 'bottom', titleOffsetY: 0 })}
+                className={`py-1 flex items-center justify-center gap-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                  headerSettings.titlePlacement === 'bottom'
+                    ? 'bg-white text-[#141416] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#141416]'
+                }`}
+              >
+                <ArrowDownToLine size={12} />
+                Bottom
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Fine Title Position Offsets */}
+        <div className="p-2.5 bg-[#FAF8F4] border border-[#EAE5DB] rounded-md space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-[#141416]">
+              Title Offset Position
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeHeader({ titleAlign: 'center', titleOffsetX: 0, titleOffsetY: 0 })
+              }
+              className="inline-flex items-center gap-1 text-[10px] font-medium text-[#8C6A1B] hover:underline cursor-pointer"
+            >
+              <Crosshair size={11} />
+              Snap Center
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <div className="flex justify-between text-[10px] text-[#57534E]">
+                <span>X Position</span>
+                <span className="font-mono-tabular font-semibold text-[#141416]">
+                  {headerSettings.titleOffsetX > 0 ? `+${headerSettings.titleOffsetX}` : headerSettings.titleOffsetX}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-40}
+                max={40}
+                step={1}
+                value={headerSettings.titleOffsetX}
+                onChange={(e) => onChangeHeader({ titleOffsetX: Number(e.target.value) })}
+                className="w-full accent-[#141416] cursor-pointer"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[10px] text-[#57534E]">
+                <span>Y Offset</span>
+                <span className="font-mono-tabular font-semibold text-[#141416]">
+                  {headerSettings.titleOffsetY > 0 ? `+${headerSettings.titleOffsetY}` : headerSettings.titleOffsetY} mm
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-25}
+                max={25}
+                step={0.5}
+                value={headerSettings.titleOffsetY}
+                onChange={(e) => onChangeHeader({ titleOffsetY: Number(e.target.value) })}
+                className="w-full accent-[#141416] cursor-pointer"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <div className="flex items-center justify-between text-[11px] font-medium text-[#57534E]">
+              <span>Title Size</span>
+              <span className="font-mono-tabular text-[#141416] font-semibold">
+                {headerSettings.titleFontSizePt} pt
+              </span>
+            </div>
+            <input
+              type="range"
+              min={14}
+              max={44}
+              step={1}
+              value={headerSettings.titleFontSizePt}
+              onChange={(e) => onChangeHeader({ titleFontSizePt: Number(e.target.value) })}
+              className="mt-1 w-full accent-[#141416] cursor-pointer"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between text-[11px] font-medium text-[#57534E]">
+              <span>Tracking</span>
+              <span className="font-mono-tabular text-[#141416] font-semibold">
+                {headerSettings.titleLetterSpacingEm.toFixed(2)}em
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-0.04}
+              max={0.35}
+              step={0.01}
+              value={headerSettings.titleLetterSpacingEm}
+              onChange={(e) => onChangeHeader({ titleLetterSpacingEm: Number(e.target.value) })}
+              className="mt-1 w-full accent-[#141416] cursor-pointer"
+            />
+          </div>
         </div>
 
         <FontPreviewSelect
@@ -140,7 +299,289 @@ export const ThemeAndTypographyPanel: React.FC<ThemeAndTypographyPanelProps> = (
         </label>
       </div>
 
-      {/* 2. 10 Ready-Made Themes */}
+      {/* 2. Bottom Brand Watermark Studio (musicposter.shop — Always Bottom Center & Fully Editable) */}
+      <div className="p-4 border border-[#E2DDD3] bg-white rounded-lg space-y-3 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-[#141416]">Bottom Brand (musicposter.shop)</h3>
+          <button
+            type="button"
+            onClick={() =>
+              onChangeHeader({
+                brandFooterVisible: true,
+                brandFooterText: 'musicposter.shop',
+                brandFooterFont: 'Plus Jakarta Sans',
+                brandFooterSizePt: 9,
+                brandFooterWeight: '600',
+                brandFooterItalic: false,
+                brandFooterUppercase: false,
+                brandFooterTrackingEm: 0.14,
+                brandFooterColor: '',
+                brandFooterOpacity: 0.85,
+                brandFooterAlign: 'center',
+                brandFooterOffsetX: 0,
+                brandFooterOffsetY: 0,
+              })
+            }
+            className="text-[11px] text-[#636059] hover:text-[#141416] inline-flex items-center gap-1 cursor-pointer"
+            title="Reset bottom brand settings"
+          >
+            <RotateCcw size={11} />
+            Reset
+          </button>
+        </div>
+
+        <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+          <span className="text-[11px] font-medium text-[#141416]">
+            Show at Bottom Center Always
+          </span>
+          <input
+            type="checkbox"
+            checked={headerSettings.brandFooterVisible !== false}
+            onChange={(e) => onChangeHeader({ brandFooterVisible: e.target.checked })}
+            className="w-4 h-4 accent-[#141416] cursor-pointer rounded"
+          />
+        </label>
+
+        <label className="block">
+          <span className="text-[11px] font-medium text-[#57534E]">Brand Text</span>
+          <input
+            type="text"
+            value={headerSettings.brandFooterText}
+            onChange={(e) => onChangeHeader({ brandFooterText: e.target.value })}
+            placeholder="musicposter.shop"
+            className="mt-1 w-full px-2.5 py-1.5 border border-[#DDD7CC] rounded bg-[#FAF8F4] text-[#141416] text-xs font-medium"
+          />
+        </label>
+
+        <FontPreviewSelect
+          label="Brand Font (50 Fonts)"
+          value={headerSettings.brandFooterFont}
+          onChange={(fontName) => onChangeHeader({ brandFooterFont: fontName })}
+          sampleText={headerSettings.brandFooterText || 'musicposter.shop'}
+        />
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <div className="flex justify-between text-[10px] text-[#57534E]">
+              <span>Size</span>
+              <span className="font-mono-tabular font-semibold text-[#141416]">
+                {headerSettings.brandFooterSizePt} pt
+              </span>
+            </div>
+            <input
+              type="range"
+              min={5}
+              max={24}
+              step={0.5}
+              value={headerSettings.brandFooterSizePt}
+              onChange={(e) => onChangeHeader({ brandFooterSizePt: Number(e.target.value) })}
+              className="w-full accent-[#141416] cursor-pointer"
+            />
+          </div>
+
+          <div>
+            <div className="flex justify-between text-[10px] text-[#57534E]">
+              <span>Letter Spacing</span>
+              <span className="font-mono-tabular font-semibold text-[#141416]">
+                {headerSettings.brandFooterTrackingEm.toFixed(2)}em
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={0.5}
+              step={0.02}
+              value={headerSettings.brandFooterTrackingEm}
+              onChange={(e) => onChangeHeader({ brandFooterTrackingEm: Number(e.target.value) })}
+              className="w-full accent-[#141416] cursor-pointer"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <div className="flex justify-between text-[10px] text-[#57534E]">
+              <span>Opacity</span>
+              <span className="font-mono-tabular font-semibold text-[#141416]">
+                {Math.round(headerSettings.brandFooterOpacity * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.2}
+              max={1}
+              step={0.05}
+              value={headerSettings.brandFooterOpacity}
+              onChange={(e) => onChangeHeader({ brandFooterOpacity: Number(e.target.value) })}
+              className="w-full accent-[#141416] cursor-pointer"
+            />
+          </div>
+
+          <div>
+            <span className="text-[10px] text-[#57534E] block mb-1">Alignment</span>
+            <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#EAE5DB] rounded">
+              {(
+                [
+                  { id: 'left', icon: AlignLeft, label: 'Brand align left' },
+                  { id: 'center', icon: AlignCenter, label: 'Brand align center' },
+                  { id: 'right', icon: AlignRight, label: 'Brand align right' },
+                ] as const
+              ).map(({ id, icon: Icon, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-label={label}
+                  onClick={() => onChangeHeader({ brandFooterAlign: id })}
+                  className={`py-1 flex items-center justify-center rounded cursor-pointer ${
+                    headerSettings.brandFooterAlign === id
+                      ? 'bg-white text-[#141416] shadow-xs'
+                      : 'text-[#57534E]'
+                  }`}
+                >
+                  <Icon size={12} />
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Weight + Italic + Case */}
+        <div className="grid grid-cols-5 gap-1">
+          {(
+            [
+              { id: '400', label: 'Reg' },
+              { id: '600', label: 'Semi' },
+              { id: '700', label: 'Bold' },
+            ] as const
+          ).map((w) => (
+            <button
+              key={w.id}
+              type="button"
+              onClick={() => onChangeHeader({ brandFooterWeight: w.id })}
+              className={`py-1 rounded border text-[10px] font-medium cursor-pointer ${
+                headerSettings.brandFooterWeight === w.id
+                  ? 'bg-[#141416] text-white border-[#141416]'
+                  : 'bg-[#FAF8F4] text-[#57534E] border-[#DDD7CC]'
+              }`}
+            >
+              {w.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => onChangeHeader({ brandFooterItalic: !headerSettings.brandFooterItalic })}
+            className={`py-1 rounded border text-[10px] italic font-medium cursor-pointer ${
+              headerSettings.brandFooterItalic
+                ? 'bg-[#141416] text-white border-[#141416]'
+                : 'bg-[#FAF8F4] text-[#57534E] border-[#DDD7CC]'
+            }`}
+          >
+            Italic
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onChangeHeader({ brandFooterUppercase: !headerSettings.brandFooterUppercase })
+            }
+            className={`py-1 rounded border text-[10px] font-medium cursor-pointer ${
+              headerSettings.brandFooterUppercase
+                ? 'bg-[#141416] text-white border-[#141416]'
+                : 'bg-[#FAF8F4] text-[#57534E] border-[#DDD7CC]'
+            }`}
+          >
+            ABC
+          </button>
+        </div>
+
+        {/* Brand Color Picker + Eyedropper + Auto */}
+        <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#EEEAE1]">
+          <span className="text-[11px] text-[#57534E]">Brand Color</span>
+          <div className="flex items-center gap-1">
+            <input
+              type="color"
+              aria-label="Bottom brand color"
+              value={resolvedBrandHex}
+              onChange={(e) =>
+                onChangeHeader({ brandFooterColor: e.target.value.toUpperCase() })
+              }
+              className="w-6 h-5 p-0 border border-[#D4CEC2] rounded cursor-pointer bg-transparent"
+            />
+            <input
+              type="text"
+              aria-label="Bottom brand hex"
+              value={resolvedBrandHex}
+              onChange={(e) => {
+                const hex = normalizeHexInput(e.target.value);
+                if (hex) onChangeHeader({ brandFooterColor: hex });
+              }}
+              className="w-[64px] px-1.5 py-0.5 border border-[#DDD7CC] rounded bg-[#FAF8F4] font-mono-tabular text-[10px] text-[#141416]"
+            />
+            <button
+              type="button"
+              onClick={() => onToggleEyedropper('brandFooterColor')}
+              title="Eyedropper for musicposter.shop"
+              aria-label="Bottom brand eyedropper"
+              className={`p-1 rounded border cursor-pointer transition-colors ${
+                activeEyedropperKey === 'brandFooterColor'
+                  ? 'bg-[#141416] text-white border-[#141416]'
+                  : 'bg-[#FAF8F4] text-[#57534E] border-[#DDD7CC] hover:text-[#141416]'
+              }`}
+            >
+              <Pipette size={11} />
+            </button>
+            {headerSettings.brandFooterColor && (
+              <button
+                type="button"
+                onClick={() => onChangeHeader({ brandFooterColor: '' })}
+                className="px-1.5 py-0.5 text-[10px] border border-[#DDD7CC] rounded bg-[#FAF8F4] text-[#57534E] hover:text-[#141416] cursor-pointer"
+                title="Match active theme automatically"
+              >
+                Auto
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Fine X / Y Position */}
+        <div className="grid grid-cols-2 gap-2.5 pt-1">
+          <div>
+            <div className="flex justify-between text-[10px] text-[#57534E]">
+              <span>Brand X</span>
+              <span className="font-mono-tabular font-semibold text-[#141416]">
+                {headerSettings.brandFooterOffsetX}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-40}
+              max={40}
+              step={1}
+              value={headerSettings.brandFooterOffsetX}
+              onChange={(e) => onChangeHeader({ brandFooterOffsetX: Number(e.target.value) })}
+              className="w-full accent-[#141416] cursor-pointer"
+            />
+          </div>
+          <div>
+            <div className="flex justify-between text-[10px] text-[#57534E]">
+              <span>Brand Y</span>
+              <span className="font-mono-tabular font-semibold text-[#141416]">
+                {headerSettings.brandFooterOffsetY} mm
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-15}
+              max={15}
+              step={0.5}
+              value={headerSettings.brandFooterOffsetY}
+              onChange={(e) => onChangeHeader({ brandFooterOffsetY: Number(e.target.value) })}
+              className="w-full accent-[#141416] cursor-pointer"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 3. 10 Ready-Made Themes */}
       <div className="p-4 border border-[#E2DDD3] bg-white rounded-lg space-y-3 text-xs">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-[#141416]">10 Ready Themes</h3>
@@ -191,7 +632,7 @@ export const ThemeAndTypographyPanel: React.FC<ThemeAndTypographyPanelProps> = (
         </div>
       </div>
 
-      {/* 3. Background Color Palette + Eyedropper + All Custom Colors */}
+      {/* 4. Background Color Palette + Eyedropper + All Custom Colors */}
       <div className="p-4 border border-[#E2DDD3] bg-white rounded-lg space-y-3 text-xs">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-[#141416]">Colors & Eyedropper</h3>

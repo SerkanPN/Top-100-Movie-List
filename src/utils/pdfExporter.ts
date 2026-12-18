@@ -245,6 +245,128 @@ function safeAddImage(doc: jsPDF, dataUrl: string, x: number, y: number, w: numb
   }
 }
 
+function mixRgb(
+  fg: [number, number, number],
+  bg: [number, number, number],
+  alpha: number
+): [number, number, number] {
+  const a = Math.max(0.05, Math.min(1, alpha));
+  return [
+    Math.round(bg[0] + (fg[0] - bg[0]) * a),
+    Math.round(bg[1] + (fg[1] - bg[1]) * a),
+    Math.round(bg[2] + (fg[2] - bg[2]) * a),
+  ];
+}
+
+function resolveBrandFooterReserveMm(
+  headerSettings: CustomHeaderSettings,
+  scaleFactor: number
+): number {
+  const txt = (headerSettings.brandFooterText || '').trim();
+  if (headerSettings.brandFooterVisible === false || !txt) return 0;
+  const pt = headerSettings.brandFooterSizePt || 9;
+  return Math.max(7.5 * scaleFactor, pt * PT_TO_MM * scaleFactor * 2.1);
+}
+
+function resolveTitleAnchorX(
+  align: 'left' | 'center' | 'right',
+  offsetXPct: number,
+  pageW: number,
+  innerX: number,
+  innerW: number
+): number {
+  const base =
+    align === 'left' ? innerX : align === 'right' ? innerX + innerW : pageW / 2;
+  return base + ((offsetXPct || 0) / 100) * innerW;
+}
+
+function drawPosterTitlePdf(
+  doc: jsPDF,
+  cleanTitle: string,
+  headerSettings: CustomHeaderSettings,
+  pageW: number,
+  innerX: number,
+  innerW: number,
+  baselineY: number,
+  scaleFactor: number,
+  titleColorRgb: [number, number, number],
+  pdfFamily: 'times' | 'helvetica' | 'courier'
+) {
+  if (!cleanTitle) return;
+  const align = headerSettings.titleAlign || 'center';
+  const titlePt = (headerSettings.titleFontSizePt || 26) * scaleFactor;
+  const tx = resolveTitleAnchorX(
+    align,
+    headerSettings.titleOffsetX || 0,
+    pageW,
+    innerX,
+    innerW
+  );
+  const ty = baselineY + (headerSettings.titleOffsetY || 0) * scaleFactor;
+  const charSpace =
+    (headerSettings.titleLetterSpacingEm || 0) * titlePt * PT_TO_MM;
+
+  doc.setTextColor(...titleColorRgb);
+  doc.setFont(pdfFamily, 'bold');
+  doc.setFontSize(titlePt);
+  doc.text(cleanTitle, tx, ty, { align, charSpace });
+}
+
+function drawBrandFooterPdf(
+  doc: jsPDF,
+  headerSettings: CustomHeaderSettings,
+  pageW: number,
+  pageH: number,
+  margin: number,
+  innerX: number,
+  innerW: number,
+  scaleFactor: number,
+  resolvedTheme: EditablePosterTheme
+) {
+  const raw = (headerSettings.brandFooterText || '').trim();
+  if (headerSettings.brandFooterVisible === false || !raw) return;
+  const text = headerSettings.brandFooterUppercase ? raw.toUpperCase() : raw;
+  const fontOpt = getFontOption(headerSettings.brandFooterFont);
+  const pt = (headerSettings.brandFooterSizePt || 9) * scaleFactor;
+  const align = headerSettings.brandFooterAlign || 'center';
+  const tx = resolveTitleAnchorX(
+    align,
+    headerSettings.brandFooterOffsetX || 0,
+    pageW,
+    innerX,
+    innerW
+  );
+  const ty =
+    pageH -
+    margin -
+    3.5 * scaleFactor +
+    (headerSettings.brandFooterOffsetY || 0) * scaleFactor;
+
+  const isBold = headerSettings.brandFooterWeight !== '400';
+  const isItalic = headerSettings.brandFooterItalic === true;
+  const style =
+    isBold && isItalic
+      ? 'bolditalic'
+      : isBold
+      ? 'bold'
+      : isItalic
+      ? 'italic'
+      : 'normal';
+
+  const fgHex = (headerSettings.brandFooterColor || '').trim() || resolvedTheme.textMuted;
+  const blendedRgb = mixRgb(
+    hexToRgb(fgHex),
+    hexToRgb(resolvedTheme.bg),
+    headerSettings.brandFooterOpacity ?? 0.85
+  );
+  const charSpace = (headerSettings.brandFooterTrackingEm ?? 0.14) * pt * PT_TO_MM;
+
+  doc.setTextColor(...blendedRgb);
+  doc.setFont(fontOpt.pdfFamily, style);
+  doc.setFontSize(pt);
+  doc.text(text, tx, ty, { align, charSpace });
+}
+
 export function buildTemplatePdf(
   template: ProductTemplate,
   ratioKey: PrintRatioKey,
@@ -312,27 +434,43 @@ export function buildTemplatePdf(
       : template.slotCount;
   const grid = resolveAdaptiveGrid(template.id, effectiveSlotCount, orientationMode);
   const showWatchedFooter = headerSettings.showWatchedFooter === true;
+  const titleAtBottom = headerSettings.titlePlacement === 'bottom';
+  const brandReserve = resolveBrandFooterReserveMm(headerSettings, scaleFactor);
   const innerX = margin + 6 * scaleFactor;
   const innerW = pageW - (margin + 6 * scaleFactor) * 2;
   const titleHApprox = cleanTitle ? titlePtBase * PT_TO_MM * scaleFactor : 0;
-  const titleBaselineY = margin + 10 * scaleFactor + titleHApprox * 0.78;
+  const topTitleBaselineY = margin + 10 * scaleFactor + titleHApprox * 0.78;
+  const titleBlockReserve = cleanTitle ? Math.max(11 * scaleFactor, titleHApprox * 1.4) : 0;
 
   // Group A Watchlist Grids (#1 to #6) + Top 50/100 override on Filmstrip
   if (template.group === 'A' || (template.id === 'top10-filmstrip' && effectiveSlotCount >= 50)) {
     const isTop10 = effectiveSlotCount <= 10;
     const isTop20 = effectiveSlotCount > 10 && effectiveSlotCount <= 20;
 
+    const watchedH = showWatchedFooter ? 14 * scaleFactor : 0;
+    const topTitleY = topTitleBaselineY;
+    const bottomTitleBaselineY = pageH - margin - brandReserve - watchedH - 2 * scaleFactor;
+
     if (cleanTitle) {
-      doc.setTextColor(...titleColor);
-      doc.setFont(titleFontOpt.pdfFamily, 'bold');
-      doc.setFontSize(titlePtBase * scaleFactor);
-      doc.text(cleanTitle, pageW / 2, titleBaselineY, { align: 'center' });
+      drawPosterTitlePdf(
+        doc,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleY,
+        scaleFactor,
+        titleColor,
+        titleFontOpt.pdfFamily
+      );
     }
 
-    const gridTop = cleanTitle
-      ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+    const gridTop = !titleAtBottom && cleanTitle
+      ? topTitleY + Math.max(8, titleHApprox * 0.45) * scaleFactor
       : margin + 8 * scaleFactor;
-    const footerH = showWatchedFooter ? 15 * scaleFactor : 3 * scaleFactor;
+    const bottomTitleGap = titleAtBottom && cleanTitle ? titleBlockReserve + 3 * scaleFactor : 0;
+    const footerH = watchedH + brandReserve + bottomTitleGap + 2 * scaleFactor;
     const gridH = pageH - margin - footerH - gridTop;
 
     const cols = grid.cols;
@@ -430,24 +568,35 @@ export function buildTemplatePdf(
       doc.setTextColor(...accent);
       doc.setFont(bodyFontOpt.pdfFamily, 'bold');
       doc.setFontSize(11 * scaleFactor);
-      doc.text(counterText, pageW / 2, pageH - margin - 6.5 * scaleFactor, { align: 'center' });
+      doc.text(counterText, pageW / 2, pageH - margin - brandReserve - 5.5 * scaleFactor, { align: 'center' });
     }
+    drawBrandFooterPdf(doc, headerSettings, pageW, pageH, margin, innerX, innerW, scaleFactor, resolvedTheme);
     return doc;
   }
 
   // #7 Custom Top 4 Cinema Ticket Print
   if (template.id === 'top4-ticket') {
+    const bottomTitleBaselineY = pageH - margin - brandReserve - 10 * scaleFactor;
     if (cleanTitle) {
-      doc.setTextColor(...titleColor);
-      doc.setFont(titleFontOpt.pdfFamily, 'bold');
-      doc.setFontSize(titlePtBase * scaleFactor);
-      doc.text(cleanTitle, pageW / 2, titleBaselineY, { align: 'center' });
+      drawPosterTitlePdf(
+        doc,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        titleColor,
+        titleFontOpt.pdfFamily
+      );
     }
 
-    const startY = cleanTitle
-      ? titleBaselineY + Math.max(9, titleHApprox * 0.45) * scaleFactor
+    const startY = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(9, titleHApprox * 0.45) * scaleFactor
       : margin + 8 * scaleFactor;
-    const availH = pageH - margin - 16 * scaleFactor - startY;
+    const bottomReserve = brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve + 8 * scaleFactor : 0) + 14 * scaleFactor;
+    const availH = pageH - margin - bottomReserve - startY;
     const gap = 8 * scaleFactor;
     const cols = grid.cols;
     const rows = grid.rows;
@@ -560,23 +709,33 @@ export function buildTemplatePdf(
     doc.setTextColor(...textMuted);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9 * scaleFactor);
-    doc.text(cleanFooterQuote, pageW / 2, pageH - margin - 6 * scaleFactor, {
+    doc.text(cleanFooterQuote, pageW / 2, pageH - margin - brandReserve - 5 * scaleFactor, {
       align: 'center',
     });
+    drawBrandFooterPdf(doc, headerSettings, pageW, pageH, margin, innerX, innerW, scaleFactor, resolvedTheme);
     return doc;
   }
 
   // #8 Custom Top 4 Minimalist Receipt
   if (template.id === 'top4-receipt') {
+    const bottomTitleBaselineY = pageH - margin - brandReserve - 3 * scaleFactor;
     if (cleanTitle) {
-      doc.setTextColor(...titleColor);
-      doc.setFont(titleFontOpt.pdfFamily, 'bold');
-      doc.setFontSize(titlePtBase * scaleFactor);
-      doc.text(cleanTitle, pageW / 2, titleBaselineY, { align: 'center' });
+      drawPosterTitlePdf(
+        doc,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        titleColor,
+        titleFontOpt.pdfFamily
+      );
     }
 
-    const dividerY = cleanTitle
-      ? titleBaselineY + Math.max(6, titleHApprox * 0.35) * scaleFactor
+    const dividerY = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(6, titleHApprox * 0.35) * scaleFactor
       : margin + 8 * scaleFactor;
     doc.setDrawColor(...border);
     doc.setLineDashPattern([2.5 * scaleFactor, 2 * scaleFactor], 0);
@@ -584,7 +743,8 @@ export function buildTemplatePdf(
     doc.setLineDashPattern([], 0);
 
     const startY = dividerY + 7 * scaleFactor;
-    const availH = pageH - margin - 38 * scaleFactor - startY;
+    const bottomReserve = 36 * scaleFactor + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+    const availH = pageH - margin - bottomReserve - startY;
     const cols = grid.cols;
     const rows = grid.rows;
     const colGap = 12 * scaleFactor;
@@ -647,7 +807,7 @@ export function buildTemplatePdf(
       );
     });
 
-    const footerTop = pageH - margin - 30 * scaleFactor;
+    const footerTop = pageH - margin - 28 * scaleFactor - brandReserve - (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
     doc.setDrawColor(...border);
     doc.setLineDashPattern([2.5 * scaleFactor, 2 * scaleFactor], 0);
     doc.line(innerX, footerTop, innerX + innerW, footerTop);
@@ -662,22 +822,33 @@ export function buildTemplatePdf(
     });
 
     drawBarcodePdf(doc, pageW / 2 - 48 * scaleFactor, footerTop + 13 * scaleFactor, 96 * scaleFactor, 11 * scaleFactor, textPrimary, 17);
+    drawBrandFooterPdf(doc, headerSettings, pageW, pageH, margin, innerX, innerW, scaleFactor, resolvedTheme);
     return doc;
   }
 
   // #9 Custom Top 4 Pantone Color Grid
   if (template.id === 'top4-pantone') {
+    const bottomTitleBaselineY = pageH - margin - brandReserve - 3 * scaleFactor;
     if (cleanTitle) {
-      doc.setTextColor(...titleColor);
-      doc.setFont(titleFontOpt.pdfFamily, 'bold');
-      doc.setFontSize(titlePtBase * scaleFactor);
-      doc.text(cleanTitle, pageW / 2, titleBaselineY, { align: 'center' });
+      drawPosterTitlePdf(
+        doc,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        titleColor,
+        titleFontOpt.pdfFamily
+      );
     }
 
-    const gridTop = cleanTitle
-      ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+    const gridTop = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
       : margin + 8 * scaleFactor;
-    const gridH = pageH - margin - 16 * scaleFactor - gridTop;
+    const bottomReserve = 12 * scaleFactor + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+    const gridH = pageH - margin - bottomReserve - gridTop;
     const gap = 9 * scaleFactor;
     const cols = grid.cols;
     const rows = grid.rows;
@@ -760,25 +931,37 @@ export function buildTemplatePdf(
         starFill
       );
     });
+    drawBrandFooterPdf(doc, headerSettings, pageW, pageH, margin, innerX, innerW, scaleFactor, resolvedTheme);
     return doc;
   }
 
   // #10 Custom Top 10 35mm Film Strip Poster
   if (template.id === 'top10-filmstrip') {
+    const watchedH = showWatchedFooter ? 12 * scaleFactor : 0;
+    const bottomTitleBaselineY = pageH - margin - brandReserve - watchedH - 2 * scaleFactor;
     if (cleanTitle) {
-      doc.setTextColor(...titleColor);
-      doc.setFont(titleFontOpt.pdfFamily, 'bold');
-      doc.setFontSize(titlePtBase * scaleFactor);
-      doc.text(cleanTitle, pageW / 2, titleBaselineY, { align: 'center' });
+      drawPosterTitlePdf(
+        doc,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        titleColor,
+        titleFontOpt.pdfFamily
+      );
     }
 
-    const stripTop = cleanTitle
-      ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+    const stripTop = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
       : margin + 8 * scaleFactor;
     const stripRows = grid.rows;
     const framesPerStrip = grid.cols;
     const stripGap = (stripRows > 2 ? 6 : 14) * scaleFactor;
-    const stripH = (pageH - margin - 16 * scaleFactor - stripTop - stripGap * (stripRows - 1)) / stripRows;
+    const bottomReserve = 10 * scaleFactor + watchedH + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+    const stripH = (pageH - margin - bottomReserve - stripTop - stripGap * (stripRows - 1)) / stripRows;
 
     for (let stripIdx = 0; stripIdx < stripRows; stripIdx++) {
       const sy = stripTop + stripIdx * (stripH + stripGap);
@@ -881,26 +1064,37 @@ export function buildTemplatePdf(
       doc.setTextColor(...accent);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5 * scaleFactor);
-      doc.text(`${cleanFooterQuote.toUpperCase()} · ${ratedCount} / ${effectiveSlotCount}`, pageW / 2, pageH - margin - 6.5 * scaleFactor, {
+      doc.text(`${cleanFooterQuote.toUpperCase()} · ${ratedCount} / ${effectiveSlotCount}`, pageW / 2, pageH - margin - brandReserve - 5 * scaleFactor, {
         align: 'center',
       });
     }
+    drawBrandFooterPdf(doc, headerSettings, pageW, pageH, margin, innerX, innerW, scaleFactor, resolvedTheme);
     return doc;
   }
 
   // #11 Printable Movie Review Log Sheet
   if (template.id === 'review-log-a4') {
+    const bottomTitleBaselineY = pageH - margin - brandReserve - 3 * scaleFactor;
     if (cleanTitle) {
-      doc.setTextColor(...titleColor);
-      doc.setFont(titleFontOpt.pdfFamily, 'bold');
-      doc.setFontSize(titlePtBase * scaleFactor);
-      doc.text(cleanTitle, pageW / 2, titleBaselineY, { align: 'center' });
+      drawPosterTitlePdf(
+        doc,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        titleColor,
+        titleFontOpt.pdfFamily
+      );
     }
 
-    const tableTop = cleanTitle
-      ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+    const tableTop = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
       : margin + 8 * scaleFactor;
-    const availH = pageH - margin - 14 * scaleFactor - tableTop;
+    const bottomReserve = 10 * scaleFactor + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+    const availH = pageH - margin - bottomReserve - tableTop;
     const cols = grid.cols;
     const rows = grid.rows;
     const colGap = 10 * scaleFactor;
@@ -965,25 +1159,36 @@ export function buildTemplatePdf(
         starFill
       );
     });
+    drawBrandFooterPdf(doc, headerSettings, pageW, pageH, margin, innerX, innerW, scaleFactor, resolvedTheme);
     return doc;
   }
 
   // #12 Printable Movie Night Ticket Set (4 Cut-Out VIP Passes)
+  const bottomTitleBaselineY = pageH - margin - brandReserve - 3 * scaleFactor;
   if (cleanTitle) {
-    doc.setTextColor(...titleColor);
-    doc.setFont(titleFontOpt.pdfFamily, 'bold');
-    doc.setFontSize(titlePtBase * scaleFactor);
-    doc.text(cleanTitle, pageW / 2, titleBaselineY, { align: 'center' });
+    drawPosterTitlePdf(
+      doc,
+      cleanTitle,
+      headerSettings,
+      pageW,
+      innerX,
+      innerW,
+      titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+      scaleFactor,
+      titleColor,
+      titleFontOpt.pdfFamily
+    );
   }
 
-  const passTop = cleanTitle
-    ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+  const passTop = !titleAtBottom && cleanTitle
+    ? topTitleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
     : margin + 8 * scaleFactor;
   const passGap = 7 * scaleFactor;
   const cols = grid.cols;
   const rows = grid.rows;
   const passW = (innerW - passGap * (cols - 1)) / cols;
-  const passH = (pageH - margin - 14 * scaleFactor - passTop - passGap * (rows - 1)) / rows;
+  const bottomReserve = 10 * scaleFactor + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+  const passH = (pageH - margin - bottomReserve - passTop - passGap * (rows - 1)) / rows;
 
   passes.forEach((pass, idx) => {
     const col = idx % cols;
@@ -1051,6 +1256,7 @@ export function buildTemplatePdf(
     doc.text(pass.code, perfX + stubW / 2, py + passH - 5.5 * scaleFactor, { align: 'center' });
   });
 
+  drawBrandFooterPdf(doc, headerSettings, pageW, pageH, margin, innerX, innerW, scaleFactor, resolvedTheme);
   return doc;
 }
 
@@ -1157,6 +1363,106 @@ function drawWrappedSingleText(
   if (line) ctx.fillText(line, x, curY);
 }
 
+function drawTrackedTextCanvas(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  align: 'left' | 'center' | 'right',
+  trackingPx: number
+) {
+  if (Math.abs(trackingPx) < 0.25) {
+    ctx.textAlign = align;
+    ctx.fillText(text, x, y);
+    return;
+  }
+  const chars = Array.from(text);
+  const widths = chars.map((c) => ctx.measureText(c).width);
+  const totalW = widths.reduce((a, b) => a + b, 0) + trackingPx * Math.max(0, chars.length - 1);
+  let curX = align === 'center' ? x - totalW / 2 : align === 'right' ? x - totalW : x;
+  ctx.textAlign = 'left';
+  for (let i = 0; i < chars.length; i++) {
+    ctx.fillText(chars[i], curX, y);
+    curX += widths[i] + trackingPx;
+  }
+}
+
+function drawPosterTitleCanvas(
+  ctx: CanvasRenderingContext2D,
+  cleanTitle: string,
+  headerSettings: CustomHeaderSettings,
+  pageW: number,
+  innerX: number,
+  innerW: number,
+  baselineY: number,
+  scaleFactor: number,
+  mm: (val: number) => number,
+  ptPx: (pt: number) => number,
+  titleFontFamily: string,
+  titleColor: string
+) {
+  if (!cleanTitle) return;
+  const align = headerSettings.titleAlign || 'center';
+  const titlePt = (headerSettings.titleFontSizePt || 26) * scaleFactor;
+  const fontPx = ptPx(titlePt);
+  const txMm = resolveTitleAnchorX(align, headerSettings.titleOffsetX || 0, pageW, innerX, innerW);
+  const tyMm = baselineY + (headerSettings.titleOffsetY || 0) * scaleFactor;
+  const trackingPx = (headerSettings.titleLetterSpacingEm || 0) * fontPx;
+
+  ctx.save();
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = titleColor;
+  ctx.font = `700 ${fontPx}px ${titleFontFamily}`;
+  drawTrackedTextCanvas(ctx, cleanTitle, mm(txMm), mm(tyMm), align, trackingPx);
+  ctx.restore();
+}
+
+function drawBrandFooterCanvas(
+  ctx: CanvasRenderingContext2D,
+  headerSettings: CustomHeaderSettings,
+  pageW: number,
+  pageH: number,
+  marginMm: number,
+  innerX: number,
+  innerW: number,
+  scaleFactor: number,
+  mm: (val: number) => number,
+  ptPx: (pt: number) => number,
+  resolvedTheme: EditablePosterTheme
+) {
+  const raw = (headerSettings.brandFooterText || '').trim();
+  if (headerSettings.brandFooterVisible === false || !raw) return;
+  const text = headerSettings.brandFooterUppercase ? raw.toUpperCase() : raw;
+  const fontOpt = getFontOption(headerSettings.brandFooterFont);
+  const pt = (headerSettings.brandFooterSizePt || 9) * scaleFactor;
+  const fontPx = ptPx(pt);
+  const align = headerSettings.brandFooterAlign || 'center';
+  const txMm = resolveTitleAnchorX(
+    align,
+    headerSettings.brandFooterOffsetX || 0,
+    pageW,
+    innerX,
+    innerW
+  );
+  const tyMm =
+    pageH -
+    marginMm -
+    3.5 * scaleFactor +
+    (headerSettings.brandFooterOffsetY || 0) * scaleFactor;
+  const trackingPx = (headerSettings.brandFooterTrackingEm ?? 0.14) * fontPx;
+  const color = (headerSettings.brandFooterColor || '').trim() || resolvedTheme.textMuted;
+  const weight = headerSettings.brandFooterWeight || '600';
+  const italic = headerSettings.brandFooterItalic ? 'italic ' : '';
+
+  ctx.save();
+  ctx.textBaseline = 'alphabetic';
+  ctx.globalAlpha = Math.max(0.2, Math.min(1, headerSettings.brandFooterOpacity ?? 0.85));
+  ctx.fillStyle = color;
+  ctx.font = `${italic}${weight} ${fontPx}px ${fontOpt.family}`;
+  drawTrackedTextCanvas(ctx, text, mm(txMm), mm(tyMm), align, trackingPx);
+  ctx.restore();
+}
+
 function drawFittedPosterBitmap(
   ctx: CanvasRenderingContext2D,
   bmp: HTMLImageElement,
@@ -1218,6 +1524,8 @@ function paintPosterSceneMm(
       : template.slotCount;
   const grid = resolveAdaptiveGrid(template.id, effectiveSlotCount, orientationMode);
   const showWatchedFooter = headerSettings.showWatchedFooter === true;
+  const titleAtBottom = headerSettings.titlePlacement === 'bottom';
+  const brandReserve = resolveBrandFooterReserveMm(headerSettings, scaleFactor);
 
   // Exact double editorial frame matching PDF
   const marginMm = Math.min(pageW, pageH) * 0.03;
@@ -1236,7 +1544,8 @@ function paintPosterSceneMm(
   const innerX = marginMm + 6 * scaleFactor;
   const innerW = pageW - (marginMm + 6 * scaleFactor) * 2;
   const titleHApprox = cleanTitle ? titlePtBase * PT_TO_MM * scaleFactor : 0;
-  const titleBaselineY = marginMm + 10 * scaleFactor + titleHApprox * 0.78;
+  const topTitleBaselineY = marginMm + 10 * scaleFactor + titleHApprox * 0.78;
+  const titleBlockReserve = cleanTitle ? Math.max(11 * scaleFactor, titleHApprox * 1.4) : 0;
 
   const TITLE_FONT = titleFontOpt.family;
   const SANS = bodyFontOpt.family;
@@ -1251,16 +1560,31 @@ function paintPosterSceneMm(
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'center';
 
+    const watchedH = showWatchedFooter ? 14 * scaleFactor : 0;
+    const bottomTitleBaselineY = pageH - marginMm - brandReserve - watchedH - 2 * scaleFactor;
+
     if (cleanTitle) {
-      ctx.fillStyle = theme.titleColor;
-      ctx.font = `700 ${ptPx(titlePtBase * scaleFactor)}px ${TITLE_FONT}`;
-      ctx.fillText(cleanTitle, mm(pageW / 2), mm(titleBaselineY));
+      drawPosterTitleCanvas(
+        ctx,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        mm,
+        ptPx,
+        TITLE_FONT,
+        theme.titleColor
+      );
     }
 
-    const gridTop = cleanTitle
-      ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+    const gridTop = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
       : marginMm + 8 * scaleFactor;
-    const footerH = showWatchedFooter ? 15 * scaleFactor : 3 * scaleFactor;
+    const bottomTitleGap = titleAtBottom && cleanTitle ? titleBlockReserve + 3 * scaleFactor : 0;
+    const footerH = watchedH + brandReserve + bottomTitleGap + 2 * scaleFactor;
     const gridH = pageH - marginMm - footerH - gridTop;
     const cols = grid.cols;
     const rows = grid.rows;
@@ -1375,8 +1699,9 @@ function paintPosterSceneMm(
       ctx.fillStyle = theme.accent;
       ctx.textAlign = 'center';
       ctx.font = `700 ${ptPx(11 * scaleFactor)}px ${SANS}`;
-      ctx.fillText(counterText, mm(pageW / 2), mm(pageH - marginMm - 6.5 * scaleFactor));
+      ctx.fillText(counterText, mm(pageW / 2), mm(pageH - marginMm - brandReserve - 5.5 * scaleFactor));
     }
+    drawBrandFooterCanvas(ctx, headerSettings, pageW, pageH, marginMm, innerX, innerW, scaleFactor, mm, ptPx, theme);
 
     ctx.restore();
     return;
@@ -1386,16 +1711,29 @@ function paintPosterSceneMm(
   if (template.id === 'top4-ticket') {
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'center';
+    const bottomTitleBaselineY = pageH - marginMm - brandReserve - 10 * scaleFactor;
     if (cleanTitle) {
-      ctx.fillStyle = theme.titleColor;
-      ctx.font = `700 ${ptPx(titlePtBase * scaleFactor)}px ${TITLE_FONT}`;
-      ctx.fillText(cleanTitle, mm(pageW / 2), mm(titleBaselineY));
+      drawPosterTitleCanvas(
+        ctx,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        mm,
+        ptPx,
+        TITLE_FONT,
+        theme.titleColor
+      );
     }
 
-    const startY = cleanTitle
-      ? titleBaselineY + Math.max(9, titleHApprox * 0.45) * scaleFactor
+    const startY = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(9, titleHApprox * 0.45) * scaleFactor
       : marginMm + 8 * scaleFactor;
-    const availH = pageH - marginMm - 16 * scaleFactor - startY;
+    const bottomReserve = brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve + 8 * scaleFactor : 0) + 14 * scaleFactor;
+    const availH = pageH - marginMm - bottomReserve - startY;
     const gap = 8 * scaleFactor;
     const cols = grid.cols;
     const rows = grid.rows;
@@ -1539,7 +1877,8 @@ function paintPosterSceneMm(
     ctx.fillStyle = theme.textMuted;
     ctx.textAlign = 'center';
     ctx.font = `400 ${ptPx(9 * scaleFactor)}px ${SANS}`;
-    ctx.fillText(cleanFooterQuote, mm(pageW / 2), mm(pageH - marginMm - 6 * scaleFactor));
+    ctx.fillText(cleanFooterQuote, mm(pageW / 2), mm(pageH - marginMm - brandReserve - 5 * scaleFactor));
+    drawBrandFooterCanvas(ctx, headerSettings, pageW, pageH, marginMm, innerX, innerW, scaleFactor, mm, ptPx, theme);
     ctx.restore();
     return;
   }
@@ -1548,14 +1887,26 @@ function paintPosterSceneMm(
   if (template.id === 'top4-receipt') {
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'center';
+    const bottomTitleBaselineY = pageH - marginMm - brandReserve - 3 * scaleFactor;
     if (cleanTitle) {
-      ctx.fillStyle = theme.titleColor;
-      ctx.font = `700 ${ptPx(titlePtBase * scaleFactor)}px ${TITLE_FONT}`;
-      ctx.fillText(cleanTitle, mm(pageW / 2), mm(titleBaselineY));
+      drawPosterTitleCanvas(
+        ctx,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        mm,
+        ptPx,
+        TITLE_FONT,
+        theme.titleColor
+      );
     }
 
-    const dividerY = cleanTitle
-      ? titleBaselineY + Math.max(6, titleHApprox * 0.35) * scaleFactor
+    const dividerY = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(6, titleHApprox * 0.35) * scaleFactor
       : marginMm + 8 * scaleFactor;
     ctx.save();
     ctx.strokeStyle = theme.border;
@@ -1567,7 +1918,8 @@ function paintPosterSceneMm(
     ctx.restore();
 
     const startY = dividerY + 7 * scaleFactor;
-    const availH = pageH - marginMm - 38 * scaleFactor - startY;
+    const bottomReserve = 36 * scaleFactor + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+    const availH = pageH - marginMm - bottomReserve - startY;
     const cols = grid.cols;
     const rows = grid.rows;
     const colGap = 12 * scaleFactor;
@@ -1638,7 +1990,7 @@ function paintPosterSceneMm(
       );
     });
 
-    const footerTop = pageH - marginMm - 30 * scaleFactor;
+    const footerTop = pageH - marginMm - 28 * scaleFactor - brandReserve - (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
     ctx.save();
     ctx.strokeStyle = theme.border;
     ctx.setLineDash([mm(2.5 * scaleFactor), mm(2 * scaleFactor)]);
@@ -1669,6 +2021,7 @@ function paintPosterSceneMm(
       17,
       mmPx
     );
+    drawBrandFooterCanvas(ctx, headerSettings, pageW, pageH, marginMm, innerX, innerW, scaleFactor, mm, ptPx, theme);
     ctx.restore();
     return;
   }
@@ -1677,16 +2030,29 @@ function paintPosterSceneMm(
   if (template.id === 'top4-pantone') {
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'center';
+    const bottomTitleBaselineY = pageH - marginMm - brandReserve - 3 * scaleFactor;
     if (cleanTitle) {
-      ctx.fillStyle = theme.titleColor;
-      ctx.font = `700 ${ptPx(titlePtBase * scaleFactor)}px ${TITLE_FONT}`;
-      ctx.fillText(cleanTitle, mm(pageW / 2), mm(titleBaselineY));
+      drawPosterTitleCanvas(
+        ctx,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        mm,
+        ptPx,
+        TITLE_FONT,
+        theme.titleColor
+      );
     }
 
-    const gridTop = cleanTitle
-      ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+    const gridTop = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
       : marginMm + 8 * scaleFactor;
-    const gridH = pageH - marginMm - 16 * scaleFactor - gridTop;
+    const bottomReserve = 12 * scaleFactor + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+    const gridH = pageH - marginMm - bottomReserve - gridTop;
     const gap = 9 * scaleFactor;
     const cols = grid.cols;
     const rows = grid.rows;
@@ -1774,6 +2140,7 @@ function paintPosterSceneMm(
         mm(0.32)
       );
     });
+    drawBrandFooterCanvas(ctx, headerSettings, pageW, pageH, marginMm, innerX, innerW, scaleFactor, mm, ptPx, theme);
     ctx.restore();
     return;
   }
@@ -1782,19 +2149,33 @@ function paintPosterSceneMm(
   if (template.id === 'top10-filmstrip') {
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'center';
+    const watchedH = showWatchedFooter ? 12 * scaleFactor : 0;
+    const bottomTitleBaselineY = pageH - marginMm - brandReserve - watchedH - 2 * scaleFactor;
     if (cleanTitle) {
-      ctx.fillStyle = theme.titleColor;
-      ctx.font = `700 ${ptPx(titlePtBase * scaleFactor)}px ${TITLE_FONT}`;
-      ctx.fillText(cleanTitle, mm(pageW / 2), mm(titleBaselineY));
+      drawPosterTitleCanvas(
+        ctx,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        mm,
+        ptPx,
+        TITLE_FONT,
+        theme.titleColor
+      );
     }
 
-    const stripTop = cleanTitle
-      ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+    const stripTop = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
       : marginMm + 8 * scaleFactor;
     const stripRows = grid.rows;
     const framesPerStrip = grid.cols;
     const stripGap = (stripRows > 2 ? 6 : 14) * scaleFactor;
-    const stripH = (pageH - marginMm - 16 * scaleFactor - stripTop - stripGap * (stripRows - 1)) / stripRows;
+    const bottomReserve = 10 * scaleFactor + watchedH + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+    const stripH = (pageH - marginMm - bottomReserve - stripTop - stripGap * (stripRows - 1)) / stripRows;
 
     for (let stripIdx = 0; stripIdx < stripRows; stripIdx++) {
       const sy = stripTop + stripIdx * (stripH + stripGap);
@@ -1906,9 +2287,10 @@ function paintPosterSceneMm(
       ctx.fillText(
         `${cleanFooterQuote.toUpperCase()} · ${ratedCount} / ${effectiveSlotCount}`,
         mm(pageW / 2),
-        mm(pageH - marginMm - 6.5 * scaleFactor)
+        mm(pageH - marginMm - brandReserve - 5 * scaleFactor)
       );
     }
+    drawBrandFooterCanvas(ctx, headerSettings, pageW, pageH, marginMm, innerX, innerW, scaleFactor, mm, ptPx, theme);
     ctx.restore();
     return;
   }
@@ -1917,16 +2299,29 @@ function paintPosterSceneMm(
   if (template.id === 'review-log-a4') {
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'center';
+    const bottomTitleBaselineY = pageH - marginMm - brandReserve - 3 * scaleFactor;
     if (cleanTitle) {
-      ctx.fillStyle = theme.titleColor;
-      ctx.font = `700 ${ptPx(titlePtBase * scaleFactor)}px ${TITLE_FONT}`;
-      ctx.fillText(cleanTitle, mm(pageW / 2), mm(titleBaselineY));
+      drawPosterTitleCanvas(
+        ctx,
+        cleanTitle,
+        headerSettings,
+        pageW,
+        innerX,
+        innerW,
+        titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+        scaleFactor,
+        mm,
+        ptPx,
+        TITLE_FONT,
+        theme.titleColor
+      );
     }
 
-    const tableTop = cleanTitle
-      ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+    const tableTop = !titleAtBottom && cleanTitle
+      ? topTitleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
       : marginMm + 8 * scaleFactor;
-    const availH = pageH - marginMm - 14 * scaleFactor - tableTop;
+    const bottomReserve = 10 * scaleFactor + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+    const availH = pageH - marginMm - bottomReserve - tableTop;
     const cols = grid.cols;
     const rows = grid.rows;
     const colGap = 10 * scaleFactor;
@@ -1989,6 +2384,7 @@ function paintPosterSceneMm(
         mm(0.32)
       );
     });
+    drawBrandFooterCanvas(ctx, headerSettings, pageW, pageH, marginMm, innerX, innerW, scaleFactor, mm, ptPx, theme);
     ctx.restore();
     return;
   }
@@ -1996,20 +2392,33 @@ function paintPosterSceneMm(
   // #12 VIP Movie Night Passes
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'center';
+  const bottomTitleBaselineY = pageH - marginMm - brandReserve - 3 * scaleFactor;
   if (cleanTitle) {
-    ctx.fillStyle = theme.titleColor;
-    ctx.font = `700 ${ptPx(titlePtBase * scaleFactor)}px ${TITLE_FONT}`;
-    ctx.fillText(cleanTitle, mm(pageW / 2), mm(titleBaselineY));
+    drawPosterTitleCanvas(
+      ctx,
+      cleanTitle,
+      headerSettings,
+      pageW,
+      innerX,
+      innerW,
+      titleAtBottom ? bottomTitleBaselineY : topTitleBaselineY,
+      scaleFactor,
+      mm,
+      ptPx,
+      TITLE_FONT,
+      theme.titleColor
+    );
   }
 
-  const passTop = cleanTitle
-    ? titleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
+  const passTop = !titleAtBottom && cleanTitle
+    ? topTitleBaselineY + Math.max(8, titleHApprox * 0.45) * scaleFactor
     : marginMm + 8 * scaleFactor;
   const passGap = 7 * scaleFactor;
   const cols = grid.cols;
   const rows = grid.rows;
   const passW = (innerW - passGap * (cols - 1)) / cols;
-  const passH = (pageH - marginMm - 14 * scaleFactor - passTop - passGap * (rows - 1)) / rows;
+  const bottomReserve = 10 * scaleFactor + brandReserve + (titleAtBottom && cleanTitle ? titleBlockReserve : 0);
+  const passH = (pageH - marginMm - bottomReserve - passTop - passGap * (rows - 1)) / rows;
 
   passes.forEach((pass, idx) => {
     const col = idx % cols;
@@ -2079,6 +2488,7 @@ function paintPosterSceneMm(
     ctx.fillText(pass.code, mm(perfX + stubW / 2), mm(py + passH - 5.5 * scaleFactor));
   });
 
+  drawBrandFooterCanvas(ctx, headerSettings, pageW, pageH, marginMm, innerX, innerW, scaleFactor, mm, ptPx, theme);
   ctx.restore();
 }
 

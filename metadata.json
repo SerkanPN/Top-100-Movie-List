@@ -1,0 +1,6 @@
+{
+  "name": "Frame & Star",
+  "description": "5-star interactive movie watchlist poster studio, 3:4 print template designer, vector PDF exporter, and Etsy 12-product launch kit.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
